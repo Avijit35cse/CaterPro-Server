@@ -1,3 +1,4 @@
+
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
@@ -6,9 +7,8 @@ const DEFAULT_PORT = 5000;
 const ENV_FILE_NAME = ".env";
 const MIN_PORT = 1;
 const MAX_PORT = 65535;
+const MIN_SECRET_LENGTH = 32;
 
-// Resolve Server/.env relative to this module so loading works whether the process
-// is started from the repository root (npm workspaces) or from the Server directory.
 const configDirectory = path.dirname(fileURLToPath(import.meta.url));
 const envPath = path.resolve(configDirectory, "../../.env");
 
@@ -22,6 +22,9 @@ export class EnvironmentConfigurationError extends Error {
 export interface ServerEnvironment {
   port: number;
   mongoUri: string;
+  betterAuthSecret: string;
+  betterAuthUrl: string;
+  clientUrl: string;
 }
 
 let cachedEnvironment: ServerEnvironment | null = null;
@@ -29,10 +32,9 @@ let cachedEnvironment: ServerEnvironment | null = null;
 function loadEnvironmentFile(): void {
   const result = dotenv.config({ path: envPath, override: false, quiet: true });
 
-  // A missing Server/.env is not fatal if the process environment already provides
-  // the required variables (for example in deployment). Any other load error is.
   if (result.error) {
     const error = result.error as NodeJS.ErrnoException;
+
     if (error.code !== "ENOENT" || !process.env.MONGODB_URI) {
       throw new EnvironmentConfigurationError(
         `Failed to load environment variables from ${ENV_FILE_NAME}.`,
@@ -41,20 +43,35 @@ function loadEnvironmentFile(): void {
   }
 }
 
+function readRequiredValue(name: string): string {
+  const value = process.env[name];
+
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new EnvironmentConfigurationError(
+      `${name} environment variable is required.`,
+    );
+  }
+
+  return value.trim();
+}
+
 function parsePort(): number {
   const rawPort = process.env.PORT;
+
   if (rawPort === undefined || rawPort.trim().length === 0) {
     return DEFAULT_PORT;
   }
 
   const trimmedPort = rawPort.trim();
-  const invalidPortMessage = "PORT environment variable must be an integer between 1 and 65535.";
+  const invalidPortMessage =
+    "PORT environment variable must be an integer between 1 and 65535.";
 
   if (!/^\d+$/.test(trimmedPort)) {
     throw new EnvironmentConfigurationError(invalidPortMessage);
   }
 
   const port = Number(trimmedPort);
+
   if (!Number.isSafeInteger(port) || port < MIN_PORT || port > MAX_PORT) {
     throw new EnvironmentConfigurationError(invalidPortMessage);
   }
@@ -62,13 +79,22 @@ function parsePort(): number {
   return port;
 }
 
-function readMongoUri(): string {
-  const mongoUri = process.env.MONGODB_URI;
-  if (typeof mongoUri !== "string" || mongoUri.trim().length === 0) {
-    throw new EnvironmentConfigurationError("MONGODB_URI environment variable is required.");
-  }
+function readUrl(name: string): string {
+  const value = readRequiredValue(name);
 
-  return mongoUri.trim();
+  try {
+    const parsedUrl = new URL(value);
+
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new Error("Unsupported URL protocol.");
+    }
+
+    return parsedUrl.origin;
+  } catch {
+    throw new EnvironmentConfigurationError(
+      `${name} must be a valid HTTP or HTTPS URL.`,
+    );
+  }
 }
 
 export function getEnvironment(): ServerEnvironment {
@@ -78,9 +104,21 @@ export function getEnvironment(): ServerEnvironment {
 
   loadEnvironmentFile();
 
+  const mongoUri = readRequiredValue("MONGODB_URI");
+  const betterAuthSecret = readRequiredValue("BETTER_AUTH_SECRET");
+
+  if (betterAuthSecret.length < MIN_SECRET_LENGTH) {
+    throw new EnvironmentConfigurationError(
+      "BETTER_AUTH_SECRET must contain at least 32 characters.",
+    );
+  }
+
   cachedEnvironment = {
     port: parsePort(),
-    mongoUri: readMongoUri(),
+    mongoUri,
+    betterAuthSecret,
+    betterAuthUrl: readUrl("BETTER_AUTH_URL"),
+    clientUrl: readUrl("CLIENT_URL"),
   };
 
   return cachedEnvironment;

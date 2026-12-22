@@ -1,5 +1,5 @@
-﻿import type { Server } from "node:http";
-import { createApp } from "./app/app.js";
+﻿
+import type { Server } from "node:http";
 import {
   closeDatabaseConnection,
   connectToDatabase,
@@ -8,6 +8,8 @@ import {
   initializeDatabaseIndexes,
 } from "./config/database.js";
 import { EnvironmentConfigurationError, getEnvironment } from "./config/env.js";
+import { createApp } from "./app/app.js";
+import { initializeAuth } from "./lib/auth.js";
 
 let httpServer: Server | null = null;
 let isShuttingDown = false;
@@ -62,8 +64,8 @@ function registerShutdownHandlers(): void {
 
 async function startServer(): Promise<void> {
   const { port } = getEnvironment();
-  const app = createApp();
 
+  // Step 1: Connect to MongoDB.
   await connectToDatabase();
 
   if (isShuttingDown) {
@@ -71,6 +73,7 @@ async function startServer(): Promise<void> {
     return;
   }
 
+  // Step 2: Initialize approved CaterPro application indexes.
   await initializeDatabaseIndexes(await getDatabase());
 
   if (isShuttingDown) {
@@ -78,8 +81,21 @@ async function startServer(): Promise<void> {
     return;
   }
 
-  console.log("Connected to MongoDB.");
+  // Step 3: Initialize Better Auth using the shared MongoDB connection.
+  await initializeAuth();
 
+  if (isShuttingDown) {
+    await closeDatabaseConnection().catch(() => undefined);
+    return;
+  }
+
+  console.log("Connected to MongoDB.");
+  console.log("Better Auth initialized.");
+
+  // Step 4: Create Express app after Better Auth initialization.
+  const app = createApp();
+
+  // Step 5: Start HTTP server.
   const server = app.listen(port, () => {
     console.log(`CaterPro API listening on port ${port}`);
   });

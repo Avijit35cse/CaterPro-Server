@@ -1,0 +1,80 @@
+
+import { mongodbAdapter } from "@better-auth/mongo-adapter";
+import { betterAuth } from "better-auth";
+import { jwt } from "better-auth/plugins";
+import type { Db, MongoClient } from "mongodb";
+import { getDatabase, getMongoClient } from "../config/database.js";
+import { getEnvironment } from "../config/env.js";
+
+/**
+ * Creates Better Auth using the application's shared MongoDB connection.
+ *
+ * The return type is inferred directly from the actual configuration.
+ * This avoids the generic type mismatch caused by ReturnType<typeof betterAuth>.
+ */
+function createAuth(database: Db, mongoClient: MongoClient) {
+  const environment = getEnvironment();
+
+  return betterAuth({
+    appName: "CaterPro",
+    baseURL: environment.betterAuthUrl,
+    secret: environment.betterAuthSecret,
+    trustedOrigins: [environment.clientUrl],
+
+    database: mongodbAdapter(database, {
+      client: mongoClient,
+    }),
+
+    user: {
+      modelName: "authUsers",
+    },
+
+    session: {
+      modelName: "authSessions",
+    },
+
+    account: {
+      modelName: "authAccounts",
+    },
+
+    verification: {
+      modelName: "authVerifications",
+    },
+
+    emailAndPassword: {
+      enabled: true,
+    },
+
+    plugins: [jwt()],
+  });
+}
+
+// Infer the exact Auth type from our configured Better Auth instance.
+type AuthInstance = ReturnType<typeof createAuth>;
+
+let authInstance: AuthInstance | null = null;
+
+export async function initializeAuth(): Promise<void> {
+  if (authInstance) {
+    return;
+  }
+
+  const database = await getDatabase();
+  const mongoClient = getMongoClient();
+
+  if (!mongoClient) {
+    throw new Error(
+      "MongoDB client must be connected before Better Auth initialization.",
+    );
+  }
+
+  authInstance = createAuth(database, mongoClient);
+}
+
+export function getAuth(): AuthInstance {
+  if (!authInstance) {
+    throw new Error("Better Auth has not been initialized.");
+  }
+
+  return authInstance;
+}

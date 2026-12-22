@@ -1,3 +1,4 @@
+
 import type { CreateIndexesOptions, IndexDescription } from "mongodb";
 import { COLLECTIONS, type ApplicationCollectionName } from "./collections.js";
 
@@ -8,14 +9,20 @@ export interface ApprovedIndexDefinition {
   readonly options: Omit<CreateIndexesOptions, "name">;
 }
 
-// Only indexes explicitly present in docs/06-database-design.md Section 8 are
-// defined here. Pending indexes (including stripeIdentifier) are intentionally
-// omitted until their field names and behavior are approved.
+// Only indexes explicitly approved in the database design or
+// required by the approved authentication architecture are defined here.
+// Pending indexes (including stripeIdentifier) remain intentionally omitted.
 export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
   {
     collection: COLLECTIONS.users,
     name: "users_email_unique",
     key: { email: 1 },
+    options: { unique: true },
+  },
+  {
+    collection: COLLECTIONS.users,
+    name: "users_authUserId_unique",
+    key: { authUserId: 1 },
     options: { unique: true },
   },
   {
