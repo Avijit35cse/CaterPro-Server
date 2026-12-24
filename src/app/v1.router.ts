@@ -13,7 +13,11 @@ import {
   managerPaymentAttemptsRouter,
   paymentAttemptsRouter,
 } from "../modules/payments/payment.routes.js";
+import { notificationsRouter } from "../modules/notifications/notification.routes.js";
+import { bookingReviewsRouter } from "../modules/reviews/review.routes.js";
+import { managerAccessRequestsRouter } from "../modules/users/manager-access-request.routes.js";
 import { meRouter } from "../modules/users/me.routes.js";
+import { customerProfileRouter, managerProfileRouter } from "../modules/users/profile.routes.js";
 
 export const v1Router = Router();
 
@@ -23,8 +27,25 @@ v1Router.use("/packages", packageRouter);
 
 // Identity context and domain module routers.
 v1Router.use("/me", meRouter);
-v1Router.use("/bookings", bookingPaymentAttemptsRouter, bookingsRouter);
+v1Router.use(
+  "/bookings",
+  bookingPaymentAttemptsRouter,
+  bookingReviewsRouter,
+  bookingsRouter,
+);
 v1Router.use("/payment-attempts", paymentAttemptsRouter);
-v1Router.use("/customers/me", customerBookingsRouter, customerPaymentAttemptsRouter);
-v1Router.use("/managers/me", managerBookingsRouter, managerPaymentAttemptsRouter);
+v1Router.use("/notifications", notificationsRouter);
+v1Router.use("/manager-access-requests", managerAccessRequestsRouter);
+v1Router.use(
+  "/customers/me",
+  customerProfileRouter,
+  customerBookingsRouter,
+  customerPaymentAttemptsRouter,
+);
+v1Router.use(
+  "/managers/me",
+  managerProfileRouter,
+  managerBookingsRouter,
+  managerPaymentAttemptsRouter,
+);
 v1Router.use("/admin", adminBookingsRouter, adminPaymentAttemptsRouter);

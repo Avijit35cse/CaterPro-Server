@@ -31,3 +31,13 @@ export async function createReview(
   await collection.insertOne(document, withSession(deps));
   return document as StoredReviewDocument;
 }
+
+/** Enforces the one-review-per-booking rule (BR-REV-003). */
+export async function findReviewByBookingId(
+  bookingId: ObjectId,
+  deps?: ReviewRepoDeps,
+): Promise<StoredReviewDocument | null> {
+  const collection = await getReviewsCollection();
+
+  return collection.findOne({ bookingId }, withSession(deps));
+}
