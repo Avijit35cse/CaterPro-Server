@@ -1,5 +1,11 @@
 import { Router } from "express";
 import {
+  adminDashboardRouter,
+  customerDashboardRouter,
+  managerDashboardRouter,
+} from "../modules/analytics/dashboard.routes.js";
+import { aiRouter } from "../modules/ai/ai.routes.js";
+import {
   bookingsRouter,
   customerBookingsRouter,
   managerBookingsRouter,
@@ -39,14 +45,17 @@ v1Router.use(
 v1Router.use("/payment-attempts", paymentAttemptsRouter);
 v1Router.use("/notifications", notificationsRouter);
 v1Router.use("/manager-access-requests", managerAccessRequestsRouter);
+v1Router.use("/ai", aiRouter);
 v1Router.use(
   "/customers/me",
+  customerDashboardRouter,
   customerProfileRouter,
   customerBookingsRouter,
   customerPaymentAttemptsRouter,
 );
 v1Router.use(
   "/managers/me",
+  managerDashboardRouter,
   managerProfileRouter,
   managerPackagesRouter,
   managerBookingsRouter,
@@ -54,6 +63,7 @@ v1Router.use(
 );
 v1Router.use(
   "/admin",
+  adminDashboardRouter,
   adminBookingsRouter,
   adminPaymentAttemptsRouter,
   adminCategoriesRouter,
