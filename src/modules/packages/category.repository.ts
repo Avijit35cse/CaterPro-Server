@@ -3,6 +3,7 @@ import { COLLECTIONS } from "../../config/collections.js";
 import { getApplicationCollection } from "../../data/collection.js";
 import type {
   MongoFilter,
+  MongoProjection,
   MongoSort,
   MongoUpdate,
 } from "../../data/mongo-types.js";
@@ -19,6 +20,7 @@ export interface CategoryRepoDeps {
 
 export interface ListCategoriesQuery {
   readonly filter?: MongoFilter<CategoryDocument>;
+  readonly projection?: MongoProjection<CategoryDocument>;
   readonly sort?: MongoSort;
   readonly pagination: MongoPaginationOptions;
 }
@@ -69,6 +71,7 @@ export async function listCategories(
   return collection
     .find(query.filter ?? {}, {
       ...withSession(deps),
+      ...(query.projection ? { projection: query.projection } : {}),
       sort: query.sort ?? DEFAULT_CATEGORY_SORT,
       skip: query.pagination.skip,
       limit: query.pagination.limit,

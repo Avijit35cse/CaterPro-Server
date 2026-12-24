@@ -3,6 +3,7 @@ import { COLLECTIONS } from "../../config/collections.js";
 import { getApplicationCollection } from "../../data/collection.js";
 import type {
   MongoFilter,
+  MongoProjection,
   MongoSort,
   MongoUpdate,
 } from "../../data/mongo-types.js";
@@ -19,6 +20,7 @@ export interface PackageRepoDeps {
 
 export interface ListPackagesQuery {
   readonly filter?: MongoFilter<PackageDocument>;
+  readonly projection?: MongoProjection<PackageDocument>;
   readonly sort?: MongoSort;
   readonly pagination: MongoPaginationOptions;
 }
@@ -38,6 +40,9 @@ export type PackageUpdate = Partial<
     | "isFeatured"
   >
 >;
+
+/** Manager-editable fields exclude the platform-wide `isFeatured` marker. */
+export type ManagerPackageUpdate = Omit<PackageUpdate, "isFeatured">;
 
 const DEFAULT_PACKAGE_SORT: MongoSort = { updatedAt: -1, _id: -1 };
 
@@ -90,6 +95,7 @@ export async function listPackages(
   return collection
     .find(query.filter ?? {}, {
       ...withSession(deps),
+      ...(query.projection ? { projection: query.projection } : {}),
       sort: query.sort ?? DEFAULT_PACKAGE_SORT,
       skip: query.pagination.skip,
       limit: query.pagination.limit,
@@ -146,7 +152,7 @@ export async function updatePackageById(
 export async function updatePackageByIdForManager(
   packageId: ObjectId,
   managerId: ObjectId,
-  update: PackageUpdate,
+  update: ManagerPackageUpdate,
   updatedAt: Date,
   deps?: PackageRepoDeps,
 ): Promise<StoredPackageDocument | null> {
@@ -171,7 +177,6 @@ export async function updatePackageByIdForManager(
       ...(update.additionalInformation !== undefined
         ? { additionalInformation: update.additionalInformation }
         : {}),
-      ...(update.isFeatured !== undefined ? { isFeatured: update.isFeatured } : {}),
     },
   };
 
@@ -193,6 +198,15 @@ export async function deletePackageById(
   const result = await collection.deleteOne({ _id: packageId }, withSession(deps));
 
   return result.deletedCount === 1;
+}
+
+export async function countPackagesByCategoryId(
+  categoryId: ObjectId,
+  deps?: PackageRepoDeps,
+): Promise<number> {
+  const collection = await getPackagesCollection();
+
+  return collection.countDocuments({ categoryId }, withSession(deps));
 }
 
 export async function deletePackageByIdForManager(

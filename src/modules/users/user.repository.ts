@@ -1,3 +1,4 @@
+
 import { ObjectId, type ClientSession } from "mongodb";
 import { COLLECTIONS } from "../../config/collections.js";
 import { getApplicationCollection } from "../../data/collection.js";
@@ -38,7 +39,9 @@ async function getUsersCollection() {
   return getApplicationCollection<UserDocument>(COLLECTIONS.users);
 }
 
-function withSession(deps?: UserRepoDeps): { session: ClientSession } | Record<never, never> {
+function withSession(
+  deps?: UserRepoDeps,
+): { session: ClientSession } | Record<never, never> {
   return deps?.session ? { session: deps.session } : {};
 }
 
@@ -56,6 +59,65 @@ export async function createUser(
   return document;
 }
 
+/**
+ * Ensures that a Better Auth identity has a corresponding CaterPro
+ * application profile.
+ *
+ * This operation is idempotent:
+ * - A missing profile is created with the default Customer role.
+ * - An existing profile is left unchanged.
+ * - Existing roles and user-editable profile data are never overwritten.
+ *
+ * The unique authUserId index protects against duplicate profiles during
+ * concurrent registration or recovery attempts.
+ *
+ * A duplicate email belonging to another application profile is not
+ * automatically linked to this identity. The unique email index rejects it.
+ */
+export async function ensureCustomerProfileForAuthUser(
+  authUserId: string,
+  email: string,
+  name: string,
+  deps?: UserRepoDeps,
+): Promise<StoredUserDocument> {
+  const collection = await getUsersCollection();
+  const now = new Date();
+
+  const document: UserInsertDocument = {
+    _id: new ObjectId(),
+    authUserId,
+    email,
+    name,
+    role: "Customer",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await collection.updateOne(
+    { authUserId },
+    {
+      $setOnInsert: document,
+    },
+    {
+      ...withSession(deps),
+      upsert: true,
+    },
+  );
+
+  const user = await collection.findOne(
+    { authUserId },
+    withSession(deps),
+  );
+
+  if (!user) {
+    throw new Error(
+      "CaterPro application profile could not be found after synchronization.",
+    );
+  }
+
+  return user;
+}
+
 export async function findUserById(
   userId: ObjectId,
   deps?: UserRepoDeps,
@@ -63,6 +125,15 @@ export async function findUserById(
   const collection = await getUsersCollection();
 
   return collection.findOne({ _id: userId }, withSession(deps));
+}
+
+export async function findUserByAuthUserId(
+  authUserId: string,
+  deps?: UserRepoDeps,
+): Promise<StoredUserDocument | null> {
+  const collection = await getUsersCollection();
+
+  return collection.findOne({ authUserId }, withSession(deps));
 }
 
 export async function findUserByEmail(
@@ -144,6 +215,30 @@ export async function setRoleById(
   return collection.findOneAndUpdate(
     { _id: userId },
     updateDocument,
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Admin-controlled manager activation/deactivation. Only Catering Manager
+ * accounts may be toggled; session/JWT effects remain PENDING (SRS 8.3),
+ * so the stored flag is exposed to Admin management views without inventing
+ * unconfirmed authorization side effects.
+ */
+export async function setManagerActiveById(
+  userId: ObjectId,
+  managerActive: boolean,
+  updatedAt: Date,
+  deps?: UserRepoDeps,
+): Promise<StoredUserDocument | null> {
+  const collection = await getUsersCollection();
+
+  return collection.findOneAndUpdate(
+    { _id: userId, role: "Catering Manager" },
+    { $set: { managerActive, updatedAt } },
     {
       ...withSession(deps),
       returnDocument: "after",

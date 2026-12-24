@@ -1,3 +1,4 @@
+
 import type {
   MongoCollection,
   MongoInsertDocument,
@@ -43,7 +44,15 @@ export interface ManagerBusinessProfileDocument {
 export type UserRoleAuditDocument = Readonly<Record<string, unknown>>;
 
 /**
- * Persistence schema for the `users` collection (`docs/06-database-design.md` 6.1).
+ * Persistence schema for the `users` collection
+ * (`docs/06-database-design.md` 6.1).
+ *
+ * authUserId links this application profile to the corresponding
+ * Better Auth identity stored in the separate `authUsers` collection.
+ *
+ * The field is required and unique at the database level.
+ * Application authorization always loads the current role from this
+ * CaterPro document, never from an untrusted client or JWT role claim.
  *
  * `_id: ObjectId` is intentionally omitted from the base schema so
  * `MongoStoredDocument<UserDocument>` exposes required `_id: ObjectId` and
@@ -53,6 +62,7 @@ export type UserRoleAuditDocument = Readonly<Record<string, unknown>>;
  * and MUST NOT be stored on this application document.
  */
 export interface UserDocument extends AuditTimestampsDocument {
+  readonly authUserId: string;
   readonly email: string;
   readonly name: string;
   readonly role: UserRole;
@@ -96,6 +106,7 @@ export interface ManagerBusinessProfileDto {
 /**
  * JSON-safe application user DTO (`docs/06-database-design.md` 6.1).
  * Excludes raw BSON, Better Auth secrets, and reserved `roleAudit` metadata.
+ * authUserId is intentionally excluded from public API responses.
  * `managerActive` is intentionally omitted until SRS 8.3 defines its API contract.
  */
 export interface UserDto extends AuditTimestampsDto {

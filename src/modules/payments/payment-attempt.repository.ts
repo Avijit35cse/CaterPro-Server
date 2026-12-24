@@ -99,6 +99,34 @@ export async function findPaymentAttemptByIdForCustomer(
   );
 }
 
+export async function findPaymentAttemptByIdForManager(
+  attemptId: ObjectId,
+  managerId: ObjectId,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+
+  return collection.findOne({ _id: attemptId, managerId }, withSession(deps));
+}
+
+export async function setStripeIdentifierById(
+  attemptId: ObjectId,
+  stripeIdentifier: string,
+  updatedAt: Date,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+
+  return collection.findOneAndUpdate(
+    { _id: attemptId, attemptStatus: "Pending" },
+    { $set: { stripeIdentifier, updatedAt } },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
 export async function listPaymentAttempts(
   query: ListPaymentAttemptsQuery,
   deps?: PaymentAttemptRepoDeps,
