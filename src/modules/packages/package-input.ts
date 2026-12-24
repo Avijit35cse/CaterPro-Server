@@ -1,0 +1,240 @@
+import { Int32, ObjectId } from "mongodb";
+import type { MongoFilter } from "../../data/mongo-types.js";
+import type { ApiErrorDetail } from "../../types/api.js";
+import {
+  assertAllowedBodyKeys,
+  assertAllowedQueryKeys,
+  parseDecimal,
+  parseObjectIdParam,
+  parsePaginationQuery,
+  parsePositiveInteger,
+  parseString,
+  throwIfInvalid,
+  type ValidatedPagination,
+} from "../shared/validation.js";
+import type {
+  PackageDocument,
+  PackageMenuItemDocument,
+} from "./package.types.js";
+
+export interface ValidatedPackageFields {
+  readonly categoryId?: ObjectId;
+  readonly name?: string;
+  readonly shortDescription?: string;
+  readonly description?: string;
+  readonly images?: readonly string[];
+  readonly pricePerPerson?: Exclude<ReturnType<typeof parseDecimal>, undefined>;
+  readonly minimumGuestCount?: Int32;
+  readonly menuItems?: readonly PackageMenuItemDocument[];
+  readonly additionalInformation?: string;
+  readonly isFeatured?: boolean;
+}
+
+const PACKAGE_BODY_FIELDS = [
+  "categoryId",
+  "name",
+  "shortDescription",
+  "description",
+  "images",
+  "pricePerPerson",
+  "minimumGuestCount",
+  "menuItems",
+  "additionalInformation",
+  "isFeatured",
+] as const;
+
+function parseImageList(raw: unknown, field: string, details: ApiErrorDetail[]): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 12) {
+    details.push({ field, message: "Must be an array of at most 12 image URLs." });
+    return undefined;
+  }
+  const urls: string[] = [];
+  for (const [index, item] of raw.entries()) {
+    const value = parseString(item, `${field}[${index}]`, { maxLength: 1000 }, details);
+    if (value) urls.push(value);
+  }
+  return urls;
+}
+
+function parseMenuItems(raw: unknown, details: ApiErrorDetail[]): PackageMenuItemDocument[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length > 100) {
+    details.push({ field: "menuItems", message: "Must be an array of at most 100 items." });
+    return undefined;
+  }
+
+  const items: PackageMenuItemDocument[] = [];
+  for (const [index, entry] of raw.entries()) {
+    const prefix = `menuItems[${index}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      details.push({ field: prefix, message: "Must be an object." });
+      continue;
+    }
+    const item = entry as Record<string, unknown>;
+    const allowed = new Set(["name", "description", "foodCategory", "imageUrl", "menuItemId"]);
+    for (const key of Object.keys(item)) {
+      if (!allowed.has(key)) {
+        details.push({ field: `${prefix}.${key}`, message: "Unknown menu item field." });
+      }
+    }
+    const name = parseString(item.name, `${prefix}.name`, { required: true, maxLength: 200 }, details);
+    const foodCategory = parseString(
+      item.foodCategory,
+      `${prefix}.foodCategory`,
+      { required: true, maxLength: 120 },
+      details,
+    );
+    const description = parseString(item.description, `${prefix}.description`, { maxLength: 1000 }, details);
+    const imageUrl = parseString(item.imageUrl, `${prefix}.imageUrl`, { maxLength: 1000 }, details);
+
+    if (name && foodCategory) {
+      items.push({
+        menuItemId: new ObjectId(),
+        name,
+        foodCategory,
+        ...(description !== undefined ? { description } : {}),
+        ...(imageUrl !== undefined ? { imageUrl } : {}),
+      });
+    }
+  }
+  return items;
+}
+
+/** Rejects privileged fields and validates package payload for create or partial update. */
+export function parsePackageFields(
+  body: unknown,
+  options: { readonly partial: boolean; readonly allowFeatured: boolean },
+): ValidatedPackageFields {
+  const allowed = options.allowFeatured
+    ? [...PACKAGE_BODY_FIELDS]
+    : PACKAGE_BODY_FIELDS.filter((field) => field !== "isFeatured");
+  const details: ApiErrorDetail[] = [];
+  const raw = assertAllowedBodyKeys(body, allowed, details);
+
+  const require = (field: string): boolean => !options.partial || raw[field] !== undefined;
+  const categoryId =
+    raw.categoryId === undefined
+      ? undefined
+      : parseObjectIdParam(raw.categoryId, "categoryId");
+  if (require("categoryId") && !categoryId) {
+    details.push({ field: "categoryId", message: "This field is required." });
+  }
+
+  const name = parseString(raw.name, "name", { required: require("name"), maxLength: 200 }, details);
+  const shortDescription = parseString(
+    raw.shortDescription,
+    "shortDescription",
+    { required: require("shortDescription"), maxLength: 500 },
+    details,
+  );
+  const description = parseString(
+    raw.description,
+    "description",
+    { required: require("description"), maxLength: 5000 },
+    details,
+  );
+  const images = parseImageList(raw.images, "images", details);
+  if (require("images") && !images) {
+    details.push({ field: "images", message: "This field is required." });
+  }
+
+  const pricePerPerson = parseDecimal(
+    raw.pricePerPerson,
+    "pricePerPerson",
+    { required: require("pricePerPerson") },
+    details,
+  );
+  const guestCount = parsePositiveInteger(
+    raw.minimumGuestCount,
+    "minimumGuestCount",
+    { required: require("minimumGuestCount"), max: 100_000 },
+    details,
+  );
+  const menuItems = parseMenuItems(raw.menuItems, details);
+  if (require("menuItems") && !menuItems) {
+    details.push({ field: "menuItems", message: "This field is required." });
+  }
+  const additionalInformation = parseString(
+    raw.additionalInformation,
+    "additionalInformation",
+    { maxLength: 5000 },
+    details,
+  );
+  let isFeatured: boolean | undefined;
+  if (options.allowFeatured && raw.isFeatured !== undefined) {
+    if (typeof raw.isFeatured !== "boolean") {
+      details.push({ field: "isFeatured", message: "Must be true or false." });
+    } else {
+      isFeatured = raw.isFeatured;
+    }
+  }
+
+  throwIfInvalid(details);
+
+  return {
+    ...(categoryId ? { categoryId } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(shortDescription !== undefined ? { shortDescription } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(images !== undefined ? { images } : {}),
+    ...(pricePerPerson !== undefined ? { pricePerPerson } : {}),
+    ...(guestCount !== undefined ? { minimumGuestCount: new Int32(guestCount) } : {}),
+    ...(menuItems !== undefined ? { menuItems } : {}),
+    ...(additionalInformation !== undefined ? { additionalInformation } : {}),
+    ...(isFeatured !== undefined ? { isFeatured } : {}),
+  };
+}
+
+export interface PackageListFilterInput {
+  readonly search?: unknown;
+  readonly categoryId?: unknown;
+  readonly minPrice?: unknown;
+  readonly maxPrice?: unknown;
+  readonly managerId?: unknown;
+}
+
+export function buildPackageQueryFilter(
+  input: PackageListFilterInput,
+  allowedQueryKeys: readonly string[],
+  query: unknown,
+): { readonly filter: MongoFilter<PackageDocument>; readonly pagination: ValidatedPagination } {
+  const details: ApiErrorDetail[] = [];
+  assertAllowedQueryKeys(query, allowedQueryKeys, details);
+  const pagination = parsePaginationQuery(query, details);
+  const search = parseString(input.search, "search", { maxLength: 160 }, details);
+  const categoryId =
+    input.categoryId !== undefined ? parseObjectIdParam(input.categoryId, "categoryId") : undefined;
+  const managerId =
+    input.managerId !== undefined ? parseObjectIdParam(input.managerId, "managerId") : undefined;
+  const minPrice = parseDecimal(input.minPrice, "minPrice", { allowZero: true }, details);
+  const maxPrice = parseDecimal(input.maxPrice, "maxPrice", { allowZero: true }, details);
+  throwIfInvalid(details);
+
+  const conditions: MongoFilter<PackageDocument>[] = [];
+  if (search) {
+    const tokens = search.match(/[\p{L}\p{N}]+/gu)?.slice(0, 10) ?? [];
+    if (tokens.length > 0) {
+      conditions.push({ $text: { $search: tokens.map((token) => `"${token}"`).join(" ") } });
+    }
+  }
+  if (categoryId) conditions.push({ categoryId });
+  if (managerId) conditions.push({ managerId });
+  if (minPrice || maxPrice) {
+    conditions.push({
+      pricePerPerson: {
+        ...(minPrice ? { $gte: minPrice } : {}),
+        ...(maxPrice ? { $lte: maxPrice } : {}),
+      },
+    });
+  }
+
+  const filter: MongoFilter<PackageDocument> =
+    conditions.length === 0
+      ? {}
+      : conditions.length === 1
+        ? conditions[0]!
+        : { $and: conditions };
+
+  return { filter, pagination: pagination! };
+}

@@ -5,7 +5,9 @@ import {
   managerBookingsRouter,
   adminBookingsRouter,
 } from "../modules/bookings/booking.routes.js";
+import { adminCategoriesRouter, adminPackagesRouter } from "../modules/packages/admin-catalog.routes.js";
 import { categoryRouter, packageRouter } from "../modules/packages/catalog.routes.js";
+import { managerPackagesRouter } from "../modules/packages/manager-package.routes.js";
 import {
   adminPaymentAttemptsRouter,
   bookingPaymentAttemptsRouter,
@@ -15,6 +17,7 @@ import {
 } from "../modules/payments/payment.routes.js";
 import { notificationsRouter } from "../modules/notifications/notification.routes.js";
 import { bookingReviewsRouter } from "../modules/reviews/review.routes.js";
+import { adminAccessRequestsRouter, adminUsersRouter } from "../modules/users/admin-users.routes.js";
 import { managerAccessRequestsRouter } from "../modules/users/manager-access-request.routes.js";
 import { meRouter } from "../modules/users/me.routes.js";
 import { customerProfileRouter, managerProfileRouter } from "../modules/users/profile.routes.js";
@@ -45,7 +48,16 @@ v1Router.use(
 v1Router.use(
   "/managers/me",
   managerProfileRouter,
+  managerPackagesRouter,
   managerBookingsRouter,
   managerPaymentAttemptsRouter,
 );
-v1Router.use("/admin", adminBookingsRouter, adminPaymentAttemptsRouter);
+v1Router.use(
+  "/admin",
+  adminBookingsRouter,
+  adminPaymentAttemptsRouter,
+  adminCategoriesRouter,
+  adminPackagesRouter,
+  adminAccessRequestsRouter,
+  adminUsersRouter,
+);
