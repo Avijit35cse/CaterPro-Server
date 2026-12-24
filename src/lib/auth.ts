@@ -5,12 +5,14 @@ import { jwt } from "better-auth/plugins";
 import type { Db, MongoClient } from "mongodb";
 import { getDatabase, getMongoClient } from "../config/database.js";
 import { getEnvironment } from "../config/env.js";
+import { ensureCustomerProfileForAuthUser } from "../modules/users/user.repository.js";
 
 /**
  * Creates Better Auth using the application's shared MongoDB connection.
  *
- * The return type is inferred directly from the actual configuration.
- * This avoids the generic type mismatch caused by ReturnType<typeof betterAuth>.
+ * Better Auth manages authentication identities separately from CaterPro
+ * application profiles. The database hook synchronizes a newly created
+ * authentication identity with the application users collection.
  */
 function createAuth(database: Db, mongoClient: MongoClient) {
   const environment = getEnvironment();
@@ -43,6 +45,31 @@ function createAuth(database: Db, mongoClient: MongoClient) {
 
     emailAndPassword: {
       enabled: true,
+    },
+
+    ...(environment.googleClientId && environment.googleClientSecret
+      ? {
+          socialProviders: {
+            google: {
+              clientId: environment.googleClientId,
+              clientSecret: environment.googleClientSecret,
+            },
+          },
+        }
+      : {}),
+
+    databaseHooks: {
+      user: {
+        create: {
+          after: async (user) => {
+            await ensureCustomerProfileForAuthUser(
+              user.id,
+              user.email,
+              user.name,
+            );
+          },
+        },
+      },
     },
 
     plugins: [jwt()],

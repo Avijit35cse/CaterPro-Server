@@ -25,6 +25,18 @@ export interface ServerEnvironment {
   betterAuthSecret: string;
   betterAuthUrl: string;
   clientUrl: string;
+  /** Optional external provider credentials; never exposed through any API response. */
+  readonly googleClientId?: string;
+  readonly googleClientSecret?: string;
+  readonly stripeSecretKey?: string;
+  readonly stripeWebhookSecret?: string;
+  /**
+   * Technical bridge for Stripe Test Mode while BDT settlement support is
+   * unverified (BR-PLAT-002/003). Display/business currency remains BDT.
+   */
+  readonly stripeSettlementCurrency?: string;
+  readonly stripeAmountMultiplier?: number;
+  readonly geminiApiKey?: string;
 }
 
 let cachedEnvironment: ServerEnvironment | null = null;
@@ -55,6 +67,16 @@ function readRequiredValue(name: string): string {
   return value.trim();
 }
 
+function readOptionalValue(name: string): string | undefined {
+  const value = process.env[name];
+
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return undefined;
+  }
+
+  return value.trim();
+}
+
 function parsePort(): number {
   const rawPort = process.env.PORT;
 
@@ -77,6 +99,23 @@ function parsePort(): number {
   }
 
   return port;
+}
+
+function parsePositiveMultiplier(): number | undefined {
+  const raw = readOptionalValue("STRIPE_AMOUNT_MULTIPLIER");
+  if (!raw) return undefined;
+  if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+    throw new EnvironmentConfigurationError(
+      "STRIPE_AMOUNT_MULTIPLIER must be a positive number.",
+    );
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new EnvironmentConfigurationError(
+      "STRIPE_AMOUNT_MULTIPLIER must be a positive number.",
+    );
+  }
+  return parsed;
 }
 
 function readUrl(name: string): string {
@@ -113,12 +152,31 @@ export function getEnvironment(): ServerEnvironment {
     );
   }
 
+  const googleClientId = readOptionalValue("GOOGLE_CLIENT_ID");
+  const googleClientSecret = readOptionalValue("GOOGLE_CLIENT_SECRET");
+  const stripeSecretKey = readOptionalValue("STRIPE_SECRET_KEY");
+  const stripeWebhookSecret = readOptionalValue("STRIPE_WEBHOOK_SECRET");
+  const stripeSettlementCurrency = readOptionalValue("STRIPE_SETTLEMENT_CURRENCY");
+  const stripeAmountMultiplier = parsePositiveMultiplier();
+  const geminiApiKey = readOptionalValue("GEMINI_API_KEY");
+
   cachedEnvironment = {
     port: parsePort(),
     mongoUri,
     betterAuthSecret,
     betterAuthUrl: readUrl("BETTER_AUTH_URL"),
     clientUrl: readUrl("CLIENT_URL"),
+    ...(googleClientId ? { googleClientId } : {}),
+    ...(googleClientSecret ? { googleClientSecret } : {}),
+    ...(stripeSecretKey ? { stripeSecretKey } : {}),
+    ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
+    ...(stripeSettlementCurrency
+      ? { stripeSettlementCurrency: stripeSettlementCurrency.toLowerCase() }
+      : {}),
+    ...(stripeAmountMultiplier !== undefined
+      ? { stripeAmountMultiplier }
+      : {}),
+    ...(geminiApiKey ? { geminiApiKey } : {}),
   };
 
   return cachedEnvironment;

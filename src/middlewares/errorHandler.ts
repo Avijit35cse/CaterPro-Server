@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { isDuplicateKeyError } from "../data/mongo-errors.js";
 import type { ApiErrorBody, ApiErrorCode, ApiErrorDetail } from "../types/api.js";
 import { ApiError } from "../utils/api-error.js";
 import { logRequestError } from "../utils/logger.js";
@@ -49,6 +50,16 @@ export function errorHandler(
     code = "BAD_REQUEST";
     message = "Request body contains invalid JSON.";
     logMessage = message;
+  } else if (isDuplicateKeyError(error)) {
+    status = 409;
+    code = "CONFLICT";
+    message = "The operation conflicts with existing data.";
+    logMessage = "Duplicate key conflict.";
+  } else if (error instanceof Error && error.name === "UpstreamServiceError") {
+    status = 502;
+    code = "UPSTREAM_ERROR";
+    message = "An external service is currently unavailable.";
+    logMessage = "External provider failure.";
   }
 
   logRequestError(context, logMessage);
