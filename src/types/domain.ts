@@ -1,10 +1,4 @@
-/**
- * Confirmed business display currency from BR-PLAT-001.
- *
- * Stripe account settlement/presentment support for BDT is NOT verified
- * (BR-PLAT-002, SRS 8.9), so currency fields remain typed as `string` rather
- * than a closed enum.
- */
+/** Confirmed business display and SSLCommerz settlement currency (BR-PLAT-001/002). */
 export const BUSINESS_DISPLAY_CURRENCY = "BDT" as const;
 
 /** JSON string representation of a MongoDB `ObjectId` (`docs/07-api-documentation.md` 3.2). */

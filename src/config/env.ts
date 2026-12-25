@@ -28,14 +28,12 @@ export interface ServerEnvironment {
   /** Optional external provider credentials; never exposed through any API response. */
   readonly googleClientId?: string;
   readonly googleClientSecret?: string;
-  readonly stripeSecretKey?: string;
-  readonly stripeWebhookSecret?: string;
-  /**
-   * Technical bridge for Stripe Test Mode while BDT settlement support is
-   * unverified (BR-PLAT-002/003). Display/business currency remains BDT.
-   */
-  readonly stripeSettlementCurrency?: string;
-  readonly stripeAmountMultiplier?: number;
+  /** SSLCommerz credentials; must remain server-side only. */
+  readonly sslCommerzStoreId?: string;
+  readonly sslCommerzStorePassword?: string;
+  readonly sslCommerzIsLive: boolean;
+  /** Public HTTPS origin used to build SSLCommerz callback/IPN URLs. */
+  readonly sslCommerzCallbackBaseUrl?: string;
   readonly geminiApiKey?: string;
 }
 
@@ -101,21 +99,33 @@ function parsePort(): number {
   return port;
 }
 
-function parsePositiveMultiplier(): number | undefined {
-  const raw = readOptionalValue("STRIPE_AMOUNT_MULTIPLIER");
-  if (!raw) return undefined;
-  if (!/^\d+(?:\.\d+)?$/.test(raw)) {
+function parseBoolean(name: string, defaultValue: boolean): boolean {
+  const value = readOptionalValue(name);
+
+  if (value === undefined) return defaultValue;
+  if (value === "true") return true;
+  if (value === "false") return false;
+
+  throw new EnvironmentConfigurationError(
+    `${name} must be either true or false.`,
+  );
+}
+
+function readOptionalUrl(name: string): string | undefined {
+  const value = readOptionalValue(name);
+  if (!value) return undefined;
+
+  try {
+    const parsedUrl = new URL(value);
+    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+      throw new Error("Unsupported URL protocol.");
+    }
+    return parsedUrl.origin;
+  } catch {
     throw new EnvironmentConfigurationError(
-      "STRIPE_AMOUNT_MULTIPLIER must be a positive number.",
+      `${name} must be a valid HTTP or HTTPS URL.`,
     );
   }
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    throw new EnvironmentConfigurationError(
-      "STRIPE_AMOUNT_MULTIPLIER must be a positive number.",
-    );
-  }
-  return parsed;
 }
 
 function readUrl(name: string): string {
@@ -154,10 +164,10 @@ export function getEnvironment(): ServerEnvironment {
 
   const googleClientId = readOptionalValue("GOOGLE_CLIENT_ID");
   const googleClientSecret = readOptionalValue("GOOGLE_CLIENT_SECRET");
-  const stripeSecretKey = readOptionalValue("STRIPE_SECRET_KEY");
-  const stripeWebhookSecret = readOptionalValue("STRIPE_WEBHOOK_SECRET");
-  const stripeSettlementCurrency = readOptionalValue("STRIPE_SETTLEMENT_CURRENCY");
-  const stripeAmountMultiplier = parsePositiveMultiplier();
+  const sslCommerzStoreId = readOptionalValue("SSLCOMMERZ_STORE_ID");
+  const sslCommerzStorePassword = readOptionalValue("SSLCOMMERZ_STORE_PASSWORD");
+  const sslCommerzIsLive = parseBoolean("SSLCOMMERZ_IS_LIVE", false);
+  const sslCommerzCallbackBaseUrl = readOptionalUrl("SSLCOMMERZ_CALLBACK_BASE_URL");
   const geminiApiKey = readOptionalValue("GEMINI_API_KEY");
 
   cachedEnvironment = {
@@ -168,14 +178,10 @@ export function getEnvironment(): ServerEnvironment {
     clientUrl: readUrl("CLIENT_URL"),
     ...(googleClientId ? { googleClientId } : {}),
     ...(googleClientSecret ? { googleClientSecret } : {}),
-    ...(stripeSecretKey ? { stripeSecretKey } : {}),
-    ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
-    ...(stripeSettlementCurrency
-      ? { stripeSettlementCurrency: stripeSettlementCurrency.toLowerCase() }
-      : {}),
-    ...(stripeAmountMultiplier !== undefined
-      ? { stripeAmountMultiplier }
-      : {}),
+    ...(sslCommerzStoreId ? { sslCommerzStoreId } : {}),
+    ...(sslCommerzStorePassword ? { sslCommerzStorePassword } : {}),
+    sslCommerzIsLive,
+    ...(sslCommerzCallbackBaseUrl ? { sslCommerzCallbackBaseUrl } : {}),
     ...(geminiApiKey ? { geminiApiKey } : {}),
   };
 
