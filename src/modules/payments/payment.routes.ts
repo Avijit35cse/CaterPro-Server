@@ -3,7 +3,10 @@ import { Router, type Request, type Response } from "express";
 import { ObjectId } from "mongodb";
 import type { MongoFilter } from "../../data/mongo-types.js";
 import { getEnvironment } from "../../config/env.js";
-import { callStripe, getStripeClient, getStripeSettlementConfig, toStripeSmallestUnit } from "../../lib/stripe.js";
+import {
+  createSSLCommerzSession,
+  parseBdtToPoisha,
+} from "../../lib/sslcommerz.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
 import { paymentRateLimit, webhookRateLimit } from "../../middlewares/rate-limit.middleware.js";
@@ -15,6 +18,7 @@ import {
   findBookingByIdForCustomer,
   findBookingByIdForManager,
 } from "../bookings/booking.repository.js";
+import { findUserById } from "../users/user.repository.js";
 import { toPaymentAttemptDto } from "../shared/dto.js";
 import {
   assertAllowedBodyKeys,
@@ -33,18 +37,19 @@ import {
   findPaymentAttemptById,
   findPaymentAttemptByIdForCustomer,
   findPaymentAttemptByIdForManager,
+  findPaymentAttemptByInternalTransactionId,
   listPaymentAttempts,
   markPendingPaymentAttemptFailedById,
-  setStripeIdentifierById,
+  setProviderSessionIdById,
 } from "./payment-attempt.repository.js";
 import {
   PAYMENT_ATTEMPT_STATUSES,
   type PaymentAttemptDocument,
 } from "./payment-attempt.types.js";
 import {
-  constructStripeEvent,
-  processStripeEvent,
-  refreshAttemptFromStripe,
+  processSSLCommerzNotification,
+  refreshAttemptFromSSLCommerz,
+  type SSLCommerzNotificationChannel,
 } from "./payment-verification.service.js";
 
 export const bookingPaymentAttemptsRouter = Router();
@@ -52,15 +57,22 @@ export const paymentAttemptsRouter = Router();
 export const customerPaymentAttemptsRouter = Router();
 export const managerPaymentAttemptsRouter = Router();
 export const adminPaymentAttemptsRouter = Router();
-export const stripeWebhookRouter = Router();
+export const sslCommerzWebhookRouter = Router();
 
 const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000;
-const idempotencyCache = new Map<string, { readonly attemptId: string; readonly expiresAt: number }>();
+
+interface CachedCheckoutSession {
+  readonly attemptId: string;
+  readonly checkoutUrl: string;
+  readonly providerSessionId: string;
+  readonly expiresAt: number;
+}
+
+const idempotencyCache = new Map<string, CachedCheckoutSession>();
 
 interface InitiationDescriptor {
-  readonly checkoutUrl: string | null;
-  readonly stripeSessionId: string;
-  readonly settlementCurrency: string;
+  readonly checkoutUrl: string;
+  readonly providerSessionId: string;
 }
 
 function getIdempotencyKey(req: Request): string | undefined {
@@ -68,6 +80,31 @@ function getIdempotencyKey(req: Request): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
   return /^[\w-]{8,128}$/.test(trimmed) ? trimmed : undefined;
+}
+
+function getCallbackBaseUrl(): string {
+  const environment = getEnvironment();
+  const baseUrl = environment.sslCommerzCallbackBaseUrl ?? environment.betterAuthUrl;
+
+  if (environment.sslCommerzIsLive && !baseUrl.startsWith("https://")) {
+    throw new UpstreamServiceError(
+      "SSLCommerz Live requires an HTTPS callback base URL.",
+    );
+  }
+
+  return baseUrl;
+}
+
+function buildCallbackUrl(
+  channel: SSLCommerzNotificationChannel,
+  attemptId: string,
+): string {
+  const url = new URL(
+    `/api/v1/webhooks/sslcommerz/${channel}`,
+    getCallbackBaseUrl(),
+  );
+  url.searchParams.set("attemptId", attemptId);
+  return url.toString();
 }
 
 async function respondWithAttemptList(
@@ -127,55 +164,57 @@ async function respondWithAttemptList(
   });
 }
 
-async function initiateStripeCheckout(
+async function initiateSSLCommerzCheckout(
   attemptId: ObjectId,
   internalTransactionId: string,
   bookingReference: string,
-  bookingId: string,
   amountBdt: string,
-  clientUrl: string,
+  customerId: ObjectId,
 ): Promise<InitiationDescriptor> {
-  const stripe = getStripeClient();
-  if (!stripe) {
-    throw new UpstreamServiceError("Stripe is not configured on this deployment.");
+  const customer = await findUserById(customerId);
+  const contactNumber = customer?.profile?.contactNumber?.trim();
+
+  if (!contactNumber || !customer?.email) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "Update your profile with a contact number and email before starting an SSLCommerz payment.",
+    );
   }
 
-  const settlement = getStripeSettlementConfig();
-  const chargeAmount = toStripeSmallestUnit(amountBdt, settlement.amountMultiplier);
-  const returnUrl = `${clientUrl}/dashboard/customer/bookings/${bookingId}`;
-  const metadata = { internalTransactionId, bookingReference };
-
   try {
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      line_items: [
-        {
-          price_data: {
-            currency: settlement.currency,
-            unit_amount: chargeAmount,
-            product_data: {
-              name: `CaterPro booking ${bookingReference}`,
-            },
-          },
-          quantity: 1,
-        },
-      ],
-      client_reference_id: internalTransactionId,
-      metadata,
-      payment_intent_data: { metadata },
-      success_url: `${returnUrl}?payment=returned`,
-      cancel_url: `${returnUrl}?payment=cancelled`,
+    const session = await createSSLCommerzSession({
+      transactionId: internalTransactionId,
+      bookingReference,
+      amount: amountBdt,
+      currency: "BDT",
+      customer: {
+        name: customer?.name ?? "CaterPro Customer",
+        email: customer?.email ?? "",
+        phone: contactNumber,
+        ...(customer?.profile?.address
+          ? { address: customer.profile.address }
+          : {}),
+      },
+      productName: `CaterPro booking ${bookingReference}`,
+      successUrl: buildCallbackUrl("success", attemptId.toHexString()),
+      failUrl: buildCallbackUrl("fail", attemptId.toHexString()),
+      cancelUrl: buildCallbackUrl("cancel", attemptId.toHexString()),
+      ipnUrl: buildCallbackUrl("ipn", attemptId.toHexString()),
     });
 
-    const updated = await setStripeIdentifierById(attemptId, session.id, new Date());
+    const updated = await setProviderSessionIdById(
+      attemptId,
+      session.sessionKey,
+      new Date(),
+    );
     if (!updated) {
       throw new UpstreamServiceError("The payment attempt is no longer pending.");
     }
 
     return {
-      checkoutUrl: session.url,
-      stripeSessionId: session.id,
-      settlementCurrency: settlement.currency,
+      checkoutUrl: session.checkoutUrl,
+      providerSessionId: session.sessionKey,
     };
   } catch (error) {
     if (error instanceof UpstreamServiceError) {
@@ -189,7 +228,7 @@ async function initiateStripeCheckout(
       });
       throw error;
     }
-    throw new UpstreamServiceError("Stripe checkout could not be initiated.");
+    throw new UpstreamServiceError("SSLCommerz checkout could not be initiated.");
   }
 }
 
@@ -223,6 +262,13 @@ bookingPaymentAttemptsRouter.post(
           "Payment requires your own Confirmed, Completed booking with no verified successful payment.",
         );
       }
+      if (booking.pricingSnapshot.currency !== "BDT") {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "SSLCommerz payment supports BDT bookings only.",
+        );
+      }
 
       const idempotencyKey = getIdempotencyKey(req);
       const cacheKey = `${customerId.toHexString()}:${bookingId.toHexString()}:${idempotencyKey}`;
@@ -230,32 +276,31 @@ bookingPaymentAttemptsRouter.post(
         const cached = idempotencyCache.get(cacheKey);
         if (cached && cached.expiresAt > Date.now()) {
           const existing = await findPaymentAttemptById(new ObjectId(cached.attemptId));
-          if (existing && existing.attemptStatus === "Pending" && existing.stripeIdentifier) {
-            const stripe = getStripeClient();
-            if (stripe) {
-              const session = await callStripe(() =>
-                stripe.checkout.sessions.retrieve(existing.stripeIdentifier!),
-              );
-              sendSuccess(
-                res,
-                {
-                  attemptId: existing._id.toHexString(),
-                  internalTransactionId: existing.internalTransactionId,
-                  amount: existing.amount.toString(),
-                  currency: existing.currency,
-                  provider: existing.provider,
-                  attemptStatus: existing.attemptStatus,
-                  paymentFlowDescriptor: {
-                    checkoutUrl: session.url,
-                    stripeSessionId: session.id,
-                  },
+          if (
+            existing &&
+            existing.attemptStatus === "Pending" &&
+            existing.providerSessionId
+          ) {
+            sendSuccess(
+              res,
+              {
+                attemptId: existing._id.toHexString(),
+                internalTransactionId: existing.internalTransactionId,
+                amount: existing.amount.toString(),
+                currency: existing.currency,
+                provider: existing.provider,
+                attemptStatus: existing.attemptStatus,
+                paymentFlowDescriptor: {
+                  checkoutUrl: cached.checkoutUrl,
+                  providerSessionId: cached.providerSessionId,
                 },
-                { status: 200 },
-              );
-              return;
-            }
+              },
+              { status: 200 },
+            );
+            return;
           }
-        } else {
+          idempotencyCache.delete(cacheKey);
+        } else if (cached) {
           idempotencyCache.delete(cacheKey);
         }
       }
@@ -269,25 +314,38 @@ bookingPaymentAttemptsRouter.post(
         managerId: booking.managerId,
         amount: booking.pricingSnapshot.totalAmount,
         currency: booking.pricingSnapshot.currency,
-        provider: "Stripe",
+        provider: "SSLCommerz",
         attemptStatus: "Pending",
         initiatedAt: now,
         createdAt: now,
         updatedAt: now,
       });
 
-      const descriptor = await initiateStripeCheckout(
+      if (parseBdtToPoisha(attempt.amount.toString()) === null) {
+        await markPendingPaymentAttemptFailedById(attempt._id, {
+          failedAt: new Date(),
+          updatedAt: new Date(),
+        });
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "The booking amount is outside the supported SSLCommerz BDT range.",
+        );
+      }
+
+      const descriptor = await initiateSSLCommerzCheckout(
         attempt._id,
         internalTransactionId,
         booking.bookingReference,
-        booking._id.toHexString(),
         attempt.amount.toString(),
-        getEnvironment().clientUrl,
+        customerId,
       );
 
       if (idempotencyKey) {
         idempotencyCache.set(cacheKey, {
           attemptId: attempt._id.toHexString(),
+          checkoutUrl: descriptor.checkoutUrl,
+          providerSessionId: descriptor.providerSessionId,
           expiresAt: Date.now() + IDEMPOTENCY_WINDOW_MS,
         });
       }
@@ -301,11 +359,7 @@ bookingPaymentAttemptsRouter.post(
           currency: attempt.currency,
           provider: attempt.provider,
           attemptStatus: attempt.attemptStatus,
-          paymentFlowDescriptor: {
-            checkoutUrl: descriptor.checkoutUrl,
-            stripeSessionId: descriptor.stripeSessionId,
-            settlementCurrency: descriptor.settlementCurrency,
-          },
+          paymentFlowDescriptor: descriptor,
         },
         { status: 201 },
       );
@@ -385,7 +439,18 @@ paymentAttemptsRouter.post(
   async (req, res, next) => {
     try {
       const details: ApiErrorDetail[] = [];
-      assertAllowedBodyKeys(req.body, [], details);
+      assertAllowedBodyKeys(req.body, ["validationId"], details);
+      const validationId = req.body?.validationId;
+
+      if (
+        validationId !== undefined &&
+        (typeof validationId !== "string" || !/^\S{1,100}$/.test(validationId.trim()))
+      ) {
+        details.push({
+          field: "validationId",
+          message: "Must be a provider validation reference of up to 100 characters.",
+        });
+      }
       throwIfInvalid(details);
 
       const attemptId = parseObjectIdParam(req.params.attemptId, "attemptId");
@@ -403,7 +468,10 @@ paymentAttemptsRouter.post(
         );
       }
 
-      const refreshed = await refreshAttemptFromStripe(attempt);
+      const refreshed = await refreshAttemptFromSSLCommerz(
+        attempt,
+        typeof validationId === "string" ? validationId.trim() : undefined,
+      );
       const booking = await findBookingByIdForCustomer(refreshed.bookingId, customerId);
 
       sendSuccess(res, {
@@ -489,12 +557,120 @@ adminPaymentAttemptsRouter.get(
   },
 );
 
-/** POST /api/v1/webhooks/stripe (provider-authenticated, no user JWT). */
-stripeWebhookRouter.post("/", webhookRateLimit, async (req, res, next) => {
+function bookingRedirectUrl(
+  bookingId: ObjectId | undefined,
+  paymentStatus: "returned" | "failed" | "cancelled" | "review",
+): string {
+  const clientUrl = getEnvironment().clientUrl;
+  const path = bookingId
+    ? `/dashboard/customer/bookings/${bookingId.toHexString()}`
+    : "/dashboard/customer/bookings";
+  const url = new URL(path, clientUrl);
+  url.searchParams.set("payment", paymentStatus);
+  return url.toString();
+}
+
+/**
+ * Resolves the attempt from untrusted notification hints for redirect/marking only.
+ * Settlement never uses these hints as authority.
+ */
+async function findAttemptFromNotificationHint(req: Request) {
+  const tranId = req.body?.tran_id;
+  if (typeof tranId === "string" && /^\S{1,64}$/.test(tranId.trim())) {
+    const byTranId = await findPaymentAttemptByInternalTransactionId(tranId.trim());
+    if (byTranId) return byTranId;
+  }
+
+  const attemptId = req.query.attemptId;
+  if (typeof attemptId === "string" && ObjectId.isValid(attemptId)) {
+    return findPaymentAttemptById(new ObjectId(attemptId));
+  }
+
+  return null;
+}
+
+/** Marks a non-validated fail/cancel notification as a failed attempt (never Paid). */
+async function recordNonSettlingNotificationFailure(
+  req: Request,
+  channel: SSLCommerzNotificationChannel,
+): Promise<ObjectId | undefined> {
+  const attempt = await findAttemptFromNotificationHint(req);
+  if (!attempt) return undefined;
+
+  const now = new Date();
+  await markPendingPaymentAttemptFailedById(attempt._id, {
+    failedAt: now,
+    updatedAt: now,
+    verificationEvent: {
+      eventType: "sslcommerz_notification_non_success",
+      channel,
+      tranId: typeof req.body?.tran_id === "string" ? req.body.tran_id : undefined,
+      processedAt: now.toISOString(),
+    },
+  });
+
+  return attempt.bookingId;
+}
+
+/** Browser-facing SSLCommerz success callback; settles only after backend validation. */
+sslCommerzWebhookRouter.post("/success", webhookRateLimit, async (req, res, next) => {
   try {
-    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from("");
-    const event = constructStripeEvent(rawBody, req.get("stripe-signature"));
-    await processStripeEvent(event);
+    const result = await processSSLCommerzNotification(req.body ?? {}, "success");
+    const status =
+      result.outcome === "failed"
+        ? "failed"
+        : result.outcome === "risk_review"
+          ? "review"
+          : "returned";
+    res.redirect(303, bookingRedirectUrl(result.bookingId, status));
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Browser-facing SSLCommerz fail/cancel callbacks never mark a payment paid based on
+ * callback fields alone. If a `val_id` is supplied, the provider is still queried
+ * server-side so an actually successful transaction is not left unrecorded.
+ */
+sslCommerzWebhookRouter.post("/fail", webhookRateLimit, async (req, res, next) => {
+  try {
+    let bookingId: ObjectId | undefined;
+    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
+      const result = await processSSLCommerzNotification(req.body, "fail");
+      bookingId = result.bookingId;
+    } else {
+      bookingId = await recordNonSettlingNotificationFailure(req, "fail");
+    }
+    res.redirect(303, bookingRedirectUrl(bookingId, "failed"));
+  } catch (error) {
+    next(error);
+  }
+});
+
+sslCommerzWebhookRouter.post("/cancel", webhookRateLimit, async (req, res, next) => {
+  try {
+    let bookingId: ObjectId | undefined;
+    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
+      const result = await processSSLCommerzNotification(req.body, "cancel");
+      bookingId = result.bookingId;
+    } else {
+      bookingId = await recordNonSettlingNotificationFailure(req, "cancel");
+    }
+    res.redirect(303, bookingRedirectUrl(bookingId, "cancelled"));
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Server-to-server SSLCommerz IPN; settles only after backend validation. */
+sslCommerzWebhookRouter.post("/ipn", webhookRateLimit, async (req, res, next) => {
+  try {
+    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
+      await processSSLCommerzNotification(req.body, "ipn");
+    } else {
+      await recordNonSettlingNotificationFailure(req, "ipn");
+    }
     sendSuccess(res, { received: true });
   } catch (error) {
     next(error);

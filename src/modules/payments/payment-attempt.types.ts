@@ -12,8 +12,8 @@ import type {
   PendingSerializedMoney,
 } from "../../types/domain.js";
 
-/** Confirmed MVP payment provider (`FR-PAY-001`, `BR-PLAT-004`). */
-export const PAYMENT_PROVIDERS = ["Stripe"] as const;
+/** Selected MVP payment provider; BDT payments are processed only through SSLCommerz. */
+export const PAYMENT_PROVIDERS = ["SSLCommerz"] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
 
 /**
@@ -46,14 +46,10 @@ export interface PaymentVerificationDocument {
 export type PaymentVerificationEventDocument = Readonly<Record<string, unknown>>;
 
 /**
- * Persistence schema for the `paymentAttempts` collection
- * (`docs/06-database-design.md` 6.6).
+ * Persistence schema for the `paymentAttempts` collection.
  *
- * `_id: ObjectId` is added on stored reads via `MongoStoredDocument` and
- * remains optional on inserts via `MongoInsertDocument`.
- *
- * `internalTransactionId` and `stripeIdentifier` are logical names kept separate;
- * exact wire field naming and Stripe verification response shape remain PENDING (SRS 8.10).
+ * `internalTransactionId` is the CaterPro-generated correlation ID sent to
+ * SSLCommerz as `tran_id`. Provider-issued references are stored separately.
  */
 export interface PaymentAttemptDocument extends AuditTimestampsDocument {
   readonly internalTransactionId: string;
@@ -61,17 +57,18 @@ export interface PaymentAttemptDocument extends AuditTimestampsDocument {
   readonly customerId: ObjectId;
   readonly managerId: ObjectId;
   readonly amount: Decimal128;
-  /** Business display currency (expected `"BDT"`); no Stripe settlement assumption. */
+  /** Business and settlement currency; SSLCommerz payments are BDT only. */
   readonly currency: string;
   readonly provider: PaymentProvider;
-  /**
-   * Conditional payment method display value (`BR-PAY-015`).
-   * Exact stored/displayed values depend on the selected Stripe flow and remain PENDING.
-   */
+  /** SSLCommerz checkout session key returned by session creation. */
+  readonly providerSessionId?: string;
+  /** Provider/bank transaction reference returned by SSLCommerz validation. */
+  readonly providerTransactionId?: string;
+  /** SSLCommerz `val_id` used for server-side transaction validation. */
+  readonly providerValidationId?: string;
+  /** Conditional payment method display value when provided by SSLCommerz. */
   readonly paymentMethod?: string;
   readonly attemptStatus: PaymentAttemptStatus;
-  /** Logical placeholder for Stripe transaction/payment identifier (PENDING, SRS 8.10). */
-  readonly stripeIdentifier?: string;
   readonly initiatedAt: Date;
   readonly verifiedAt?: Date;
   readonly failedAt?: Date;
@@ -112,9 +109,11 @@ export interface PaymentAttemptDto extends AuditTimestampsDto {
   readonly amount: PendingSerializedMoney;
   readonly currency: string;
   readonly provider: PaymentProvider;
+  readonly providerSessionId?: string;
+  readonly providerTransactionId?: string;
+  readonly providerValidationId?: string;
   readonly paymentMethod?: string;
   readonly attemptStatus: PaymentAttemptStatus;
-  readonly stripeIdentifier?: string;
   readonly initiatedAt: IsoUtcDateString;
   readonly verifiedAt?: IsoUtcDateString;
   readonly failedAt?: IsoUtcDateString;

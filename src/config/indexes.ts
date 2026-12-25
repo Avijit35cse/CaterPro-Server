@@ -11,7 +11,7 @@ export interface ApprovedIndexDefinition {
 
 // Only indexes explicitly approved in the database design or
 // required by the approved authentication architecture are defined here.
-// Pending indexes (including stripeIdentifier) remain intentionally omitted.
+// Pending indexes remain intentionally omitted.
 export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
   {
     collection: COLLECTIONS.users,

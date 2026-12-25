@@ -38,7 +38,9 @@ export const PRIVILEGED_FIELDS = new Set([
   "review",
   "status",
   "internalTransactionId",
-  "stripeIdentifier",
+  "providerTransactionId",
+  "providerSessionId",
+  "providerValidationId",
 ]);
 
 export interface ValidatedPagination {

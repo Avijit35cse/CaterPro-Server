@@ -263,11 +263,17 @@ export function toPaymentAttemptDto(attempt: StoredPaymentAttemptDocument): Paym
     amount: moneyToString(attempt.amount),
     currency: attempt.currency,
     provider: attempt.provider,
+    ...(attempt.providerSessionId !== undefined
+      ? { providerSessionId: attempt.providerSessionId }
+      : {}),
+    ...(attempt.providerTransactionId !== undefined
+      ? { providerTransactionId: attempt.providerTransactionId }
+      : {}),
+    ...(attempt.providerValidationId !== undefined
+      ? { providerValidationId: attempt.providerValidationId }
+      : {}),
     ...(attempt.paymentMethod !== undefined ? { paymentMethod: attempt.paymentMethod } : {}),
     attemptStatus: attempt.attemptStatus,
-    ...(attempt.stripeIdentifier !== undefined
-      ? { stripeIdentifier: attempt.stripeIdentifier }
-      : {}),
     initiatedAt: isoDate(attempt.initiatedAt),
     ...(attempt.verifiedAt !== undefined ? { verifiedAt: isoDate(attempt.verifiedAt) } : {}),
     ...(attempt.failedAt !== undefined ? { failedAt: isoDate(attempt.failedAt) } : {}),

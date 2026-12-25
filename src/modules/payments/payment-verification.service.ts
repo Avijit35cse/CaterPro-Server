@@ -1,102 +1,159 @@
 import { ObjectId } from "mongodb";
-import type Stripe from "stripe";
-import { getEnvironment } from "../../config/env.js";
 import { withMongoTransaction } from "../../data/transaction.js";
-import {
-  callStripe,
-  getStripeClient,
-  getStripeSettlementConfig,
-  toStripeSmallestUnit,
-} from "../../lib/stripe.js";
+import { validateSSLCommerzTransaction } from "../../lib/sslcommerz.js";
 import { ApiError, UpstreamServiceError } from "../../utils/api-error.js";
-import { findBookingById, markBookingPaidByVerifiedAttempt } from "../bookings/booking.repository.js";
+import {
+  assertSSLCommerzValidation,
+  isSSLCommerzRiskReviewRequired,
+  isSSLCommerzValidationFailed,
+  isSSLCommerzValidationSuccessful,
+} from "./sslcommerz-correlation.js";
+import {
+  findBookingById,
+  markBookingPaidByVerifiedAttempt,
+} from "../bookings/booking.repository.js";
 import { recordSystemNotification } from "../notifications/notification.service.js";
 import {
+  appendPendingPaymentAttemptEventById,
   findPaymentAttemptById,
   findPaymentAttemptByInternalTransactionId,
+  findPaymentAttemptByProviderValidationId,
   markPendingPaymentAttemptFailedById,
   markPendingPaymentAttemptPaidById,
+  setProviderValidationIdById,
 } from "./payment-attempt.repository.js";
 import type { StoredPaymentAttemptDocument } from "./payment-attempt.types.js";
 
-export interface VerifiedPaymentEvidence {
-  readonly stripeIdentifier: string;
+export type SSLCommerzNotificationChannel = "success" | "fail" | "cancel" | "ipn";
+
+export interface SSLCommerzNotificationPayload {
+  readonly val_id?: unknown;
+  readonly tran_id?: unknown;
+}
+
+export interface VerifiedSSLCommerzPaymentEvidence {
+  readonly providerValidationId: string;
+  readonly providerTransactionId?: string;
+  readonly providerSessionId?: string;
   readonly paymentMethod?: string;
-  readonly eventType?: string;
+  readonly channel?: SSLCommerzNotificationChannel;
+}
+
+interface ValidationOutcome {
+  readonly attempt: StoredPaymentAttemptDocument;
+  readonly bookingId: ObjectId;
+  readonly newlySettled: boolean;
+  readonly outcome: "settled" | "already_paid" | "failed" | "risk_review";
+}
+
+function readValidationId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 100 ? trimmed : undefined;
+}
+
+function readTransactionIdHint(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : undefined;
 }
 
 /** Verified-success transition; idempotent when already Paid (BR-PAY-003/005/013/014). */
 async function confirmPaidAttempt(
   attempt: StoredPaymentAttemptDocument,
-  evidence: VerifiedPaymentEvidence,
-): Promise<StoredPaymentAttemptDocument> {
+  evidence: VerifiedSSLCommerzPaymentEvidence,
+  channel?: SSLCommerzNotificationChannel,
+): Promise<{ readonly attempt: StoredPaymentAttemptDocument; readonly settledNow: boolean }> {
   const booking = await findBookingById(attempt.bookingId);
   if (!booking) {
     throw new ApiError(404, "NOT_FOUND", "The associated booking does not exist.");
+  }
+  if (
+    booking.bookingStatus !== "Confirmed" ||
+    booking.eventProgress !== "Completed"
+  ) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "The booking is no longer eligible for payment settlement.",
+    );
+  }
+
+  if (attempt.attemptStatus === "Paid") {
+    return { attempt, settledNow: false };
   }
 
   const verification = {
     verifiedByBackend: true,
     verifiedAmount: attempt.amount,
-    bookingReferenceChecked: booking.bookingReference === booking.bookingReference,
+    bookingReferenceChecked: true,
     internalIdMatched: true,
   };
   const now = new Date();
 
-  const paidAttempt = await withMongoTransaction(async (session) => {
-    const updatedAttempt = await markPendingPaymentAttemptPaidById(
-      attempt._id,
-      {
-        verifiedAt: now,
-        updatedAt: now,
-        verification,
-        stripeIdentifier: evidence.stripeIdentifier,
-        ...(evidence.paymentMethod !== undefined
-          ? { paymentMethod: evidence.paymentMethod }
-          : {}),
-        ...(evidence.eventType !== undefined
-          ? {
-              verificationEvent: {
-                eventType: evidence.eventType,
-                processedAt: now.toISOString(),
-                attemptId: attempt._id.toHexString(),
-              },
-            }
-          : {}),
-      },
-      session ? { session } : undefined,
-    );
-
-    if (!updatedAttempt) {
-      return findPaymentAttemptById(attempt._id);
-    }
-
-    const updatedBooking = await markBookingPaidByVerifiedAttempt(
-      booking._id,
-      {
-        verifiedPayment: {
-          paymentAttemptId: updatedAttempt._id,
-          amount: updatedAttempt.amount,
+  // Payment settlement must be transactional; no silent standalone fallback.
+  const settlement = await withMongoTransaction(
+    async (session) => {
+      const updatedAttempt = await markPendingPaymentAttemptPaidById(
+        attempt._id,
+        {
           verifiedAt: now,
+          updatedAt: now,
+          verification,
+          providerValidationId: evidence.providerValidationId,
+          ...(evidence.providerTransactionId
+            ? { providerTransactionId: evidence.providerTransactionId }
+            : {}),
+          ...(evidence.providerSessionId
+            ? { providerSessionId: evidence.providerSessionId }
+            : {}),
+          ...(evidence.paymentMethod
+            ? { paymentMethod: evidence.paymentMethod }
+            : {}),
+          verificationEvent: {
+            eventType: "sslcommerz_payment_validated",
+            ...(channel ? { channel } : {}),
+            valId: evidence.providerValidationId,
+            processedAt: now.toISOString(),
+            attemptId: attempt._id.toHexString(),
+          },
         },
-        bookingPaymentOutcome: "Paid",
-        updatedAt: now,
-      },
-      session ? { session } : undefined,
-    );
+        session ? { session } : undefined,
+      );
 
-    if (!updatedBooking) {
-      // Another verified attempt already settled this booking; roll back if transactional.
-      if (session) {
+      if (!updatedAttempt) {
+        return {
+          attempt: (await findPaymentAttemptById(attempt._id)) ?? attempt,
+          settledNow: false,
+        };
+      }
+
+      const updatedBooking = await markBookingPaidByVerifiedAttempt(
+        booking._id,
+        {
+          verifiedPayment: {
+            paymentAttemptId: updatedAttempt._id,
+            amount: updatedAttempt.amount,
+            verifiedAt: now,
+          },
+          bookingPaymentOutcome: "Paid",
+          updatedAt: now,
+        },
+        session ? { session } : undefined,
+      );
+
+      if (!updatedBooking) {
+        // Another verified attempt already settled this booking; the transaction
+        // rolls back this attempt's Paid transition.
         throw new ApiError(409, "CONFLICT", "This booking already has a verified payment.");
       }
-      return updatedAttempt;
-    }
 
-    return updatedAttempt;
-  });
+      return { attempt: updatedAttempt, settledNow: true };
+    },
+    { requireTransaction: true },
+  );
 
-  if (paidAttempt?.attemptStatus === "Paid") {
+  if (settlement.settledNow) {
     await recordSystemNotification({
       customerId: attempt.customerId,
       eventType: "Payment Successful",
@@ -108,205 +165,161 @@ async function confirmPaidAttempt(
     });
   }
 
-  return paidAttempt ?? attempt;
-}
-
-function assertCorrelation(
-  attempt: StoredPaymentAttemptDocument,
-  expectedBookingReference: string,
-  providerBookingReference: string | undefined,
-  internalTransactionId: string | undefined,
-  amountTotal: number | null | undefined,
-  currency: string | undefined,
-): void {
-  const settlement = getStripeSettlementConfig();
-
-  if (internalTransactionId !== attempt.internalTransactionId) {
-    throw new UpstreamServiceError("Provider reference did not match the internal transaction.");
-  }
-  if (providerBookingReference !== undefined && providerBookingReference !== expectedBookingReference) {
-    throw new UpstreamServiceError("Provider booking reference did not match.");
-  }
-  if (currency && currency.toLowerCase() !== settlement.currency.toLowerCase()) {
-    throw new UpstreamServiceError("Provider settlement currency did not match.");
-  }
-  if (amountTotal === null || amountTotal === undefined) {
-    throw new UpstreamServiceError("Provider amount is unavailable.");
-  }
-  const expected = toStripeSmallestUnit(attempt.amount.toString(), settlement.amountMultiplier);
-  if (amountTotal !== expected) {
-    throw new UpstreamServiceError("Provider amount did not match the booking snapshot.");
-  }
-}
-
-async function loadBookingReference(bookingId: ObjectId): Promise<string> {
-  const booking = await findBookingById(bookingId);
-  if (!booking) {
-    throw new ApiError(404, "NOT_FOUND", "The associated booking does not exist.");
-  }
-  return booking.bookingReference;
-}
-
-/** Backend retrieval verification for a Checkout Session (FR-PAY-006/007). */
-export async function verifyCheckoutSession(
-  session: Stripe.Checkout.Session,
-  eventType?: string,
-): Promise<StoredPaymentAttemptDocument | null> {
-  const internalId = session.client_reference_id ?? session.metadata?.internalTransactionId;
-  if (!internalId) return null;
-
-  const attempt = await findPaymentAttemptByInternalTransactionId(internalId);
-  if (!attempt) return null;
-  if (attempt.attemptStatus !== "Pending") return attempt;
-
-  const bookingReference = await loadBookingReference(attempt.bookingId);
-  assertCorrelation(
-    attempt,
-    bookingReference,
-    session.metadata?.bookingReference,
-    internalId,
-    session.amount_total,
-    session.currency ?? undefined,
-  );
-  return settleAttemptFromProvider(
-    attempt,
-    session.payment_status === "paid",
-    session.id,
-    typeof session.payment_intent === "string"
-      ? session.payment_intent
-      : session.payment_intent?.id,
-    eventType,
-  );
-}
-
-/** Backend retrieval verification for a PaymentIntent (FR-PAY-006/007). */
-export async function verifyPaymentIntent(
-  intent: Stripe.PaymentIntent,
-  eventType?: string,
-): Promise<StoredPaymentAttemptDocument | null> {
-  const internalId = intent.metadata?.internalTransactionId;
-  if (!internalId) return null;
-
-  const attempt = await findPaymentAttemptByInternalTransactionId(internalId);
-  if (!attempt) return null;
-  if (attempt.attemptStatus !== "Pending") return attempt;
-
-  const bookingReference = await loadBookingReference(attempt.bookingId);
-  assertCorrelation(
-    attempt,
-    bookingReference,
-    intent.metadata?.bookingReference,
-    internalId,
-    intent.amount_received || intent.amount,
-    intent.currency,
-  );
-
-  return settleAttemptFromProvider(
-    attempt,
-    intent.status === "succeeded",
-    intent.id,
-    intent.id,
-    eventType,
-  );
-}
-
-async function settleAttemptFromProvider(
-  attempt: StoredPaymentAttemptDocument,
-  succeeded: boolean,
-  stripeIdentifier: string,
-  paymentMethod: string | undefined,
-  eventType?: string,
-): Promise<StoredPaymentAttemptDocument> {
-  if (!succeeded) {
-    const now = new Date();
-    const failed = await markPendingPaymentAttemptFailedById(attempt._id, {
-      failedAt: now,
-      updatedAt: now,
-      ...(eventType
-        ? { verificationEvent: { eventType, processedAt: now.toISOString() } }
-        : {}),
-    });
-    return failed ?? (await findPaymentAttemptById(attempt._id)) ?? attempt;
-  }
-
-  return confirmPaidAttempt(attempt, {
-    stripeIdentifier,
-    ...(paymentMethod ? { paymentMethod } : {}),
-    ...(eventType ? { eventType } : {}),
-  });
-}
-
-/** Called by the Customer verification endpoint after the Stripe redirect. */
-export async function refreshAttemptFromStripe(
-  attempt: StoredPaymentAttemptDocument,
-): Promise<StoredPaymentAttemptDocument> {
-  if (attempt.attemptStatus !== "Pending") return attempt;
-
-  const stripe = getStripeClient();
-  if (!stripe) throw new UpstreamServiceError("Stripe is not configured on this deployment.");
-  const stripeId = attempt.stripeIdentifier;
-
-  if (!stripeId) {
-    throw new UpstreamServiceError("The payment session identifier is unavailable.");
-  }
-
-  if (stripeId.startsWith("cs_")) {
-    const session = await callStripe(() =>
-      stripe.checkout.sessions.retrieve(stripeId, { expand: ["payment_intent"] }),
-    );
-    const verified = await verifyCheckoutSession(session);
-    return verified ?? attempt;
-  }
-
-  if (stripeId.startsWith("pi_")) {
-    const intent = await callStripe(() => stripe.paymentIntents.retrieve(stripeId));
-    const verified = await verifyPaymentIntent(intent);
-    return verified ?? attempt;
-  }
-
-  throw new UpstreamServiceError("The provider transaction could not be verified.");
-}
-
-/** Verifies the Stripe webhook signature before parsing any event data. */
-export function constructStripeEvent(
-  rawBody: Buffer,
-  signatureHeader: string | undefined,
-): Stripe.Event {
-  const { stripeWebhookSecret } = getEnvironment();
-  if (!stripeWebhookSecret || !signatureHeader) {
-    throw new ApiError(400, "BAD_REQUEST", "Stripe webhook signature is missing or unverifiable.");
-  }
-
-  const stripe = getStripeClient();
-  if (!stripe) throw new UpstreamServiceError("Stripe is not configured on this deployment.");
-  try {
-    return stripe.webhooks.constructEvent(rawBody, signatureHeader, stripeWebhookSecret);
-  } catch {
-    throw new ApiError(400, "BAD_REQUEST", "Stripe webhook signature is invalid.");
-  }
+  return settlement;
 }
 
 /**
- * Processes a signature-verified Stripe event using the same correlation,
- * amount check, and idempotent verification service as manual refresh.
+ * Validates a provider `val_id` directly with SSLCommerz and applies the result.
+ * Callback fields are never trusted as authority; the provider validation response
+ * must independently match the attempt, booking reference, amount, and currency.
  */
-export async function processStripeEvent(event: Stripe.Event): Promise<void> {
-  switch (event.type) {
-    case "checkout.session.completed":
-    case "checkout.session.expired":
-    case "checkout.session.async_payment_succeeded":
-    case "checkout.session.async_payment_failed": {
-      const session = event.data.object as Stripe.Checkout.Session;
-      await verifyCheckoutSession(session, event.type);
-      return;
-    }
-    case "payment_intent.succeeded":
-    case "payment_intent.payment_failed": {
-      const intent = event.data.object as Stripe.PaymentIntent;
-      await verifyPaymentIntent(intent, event.type);
-      return;
-    }
-    default:
-      return;
+async function settleFromValidatedReference(
+  valId: string,
+  attempt: StoredPaymentAttemptDocument,
+  channel?: SSLCommerzNotificationChannel,
+): Promise<ValidationOutcome> {
+  const booking = await findBookingById(attempt.bookingId);
+  if (!booking) {
+    throw new ApiError(404, "NOT_FOUND", "The associated booking does not exist.");
   }
+
+  if (attempt.attemptStatus !== "Pending") {
+    return {
+      attempt,
+      bookingId: booking._id,
+      newlySettled: false,
+      outcome: attempt.attemptStatus === "Paid" ? "already_paid" : "failed",
+    };
+  }
+
+  const validation = await validateSSLCommerzTransaction(valId);
+  assertSSLCommerzValidation(validation, valId, attempt, booking.bookingReference);
+
+  const now = new Date();
+
+  if (isSSLCommerzValidationSuccessful(validation)) {
+    if (isSSLCommerzRiskReviewRequired(validation)) {
+      const updated =
+        (await appendPendingPaymentAttemptEventById(
+          attempt._id,
+          {
+            eventType: "sslcommerz_risk_review_required",
+            ...(channel ? { channel } : {}),
+            valId,
+            riskLevel: validation.risk_level,
+            processedAt: now.toISOString(),
+          },
+          now,
+        )) ?? attempt;
+
+      return {
+        attempt: updated,
+        bookingId: booking._id,
+        newlySettled: false,
+        outcome: "risk_review",
+      };
+    }
+
+    const paymentMethod = validation.payment_method ?? validation.card_type;
+    const evidence: VerifiedSSLCommerzPaymentEvidence = {
+      providerValidationId: valId,
+      providerTransactionId: validation.bank_tran_id ?? valId,
+      ...(attempt.providerSessionId
+        ? { providerSessionId: attempt.providerSessionId }
+        : {}),
+      ...(paymentMethod ? { paymentMethod } : {}),
+      ...(channel ? { channel } : {}),
+    };
+    const result = await confirmPaidAttempt(attempt, evidence, channel);
+
+    return {
+      attempt: result.attempt,
+      bookingId: booking._id,
+      newlySettled: result.settledNow,
+      outcome: result.settledNow ? "settled" : "already_paid",
+    };
+  }
+
+  if (isSSLCommerzValidationFailed(validation)) {
+    const failed = await markPendingPaymentAttemptFailedById(attempt._id, {
+      failedAt: now,
+      updatedAt: now,
+      verificationEvent: {
+        eventType: "sslcommerz_transaction_failed",
+        ...(channel ? { channel } : {}),
+        valId,
+        providerStatus: validation.status,
+        processedAt: now.toISOString(),
+      },
+    });
+
+    return {
+      attempt: failed ?? (await findPaymentAttemptById(attempt._id)) ?? attempt,
+      bookingId: booking._id,
+      newlySettled: false,
+      outcome: "failed",
+    };
+  }
+
+  throw new UpstreamServiceError("SSLCommerz transaction status is not conclusive.");
+}
+
+/** Processes a callback/IPN payload using only server-side provider validation. */
+export async function processSSLCommerzNotification(
+  payload: SSLCommerzNotificationPayload,
+  channel: SSLCommerzNotificationChannel,
+): Promise<{ readonly outcome: ValidationOutcome["outcome"]; readonly bookingId: ObjectId }> {
+  const valId = readValidationId(payload.val_id);
+  if (!valId) {
+    throw new ApiError(
+      400,
+      "BAD_REQUEST",
+      "SSLCommerz validation reference is missing.",
+    );
+  }
+
+  const tranId = readTransactionIdHint(payload.tran_id);
+  const attempt = tranId
+    ? await findPaymentAttemptByInternalTransactionId(tranId)
+    : await findPaymentAttemptByProviderValidationId(valId);
+
+  if (!attempt) {
+    throw new ApiError(404, "NOT_FOUND", "Payment attempt not found.");
+  }
+
+  if (attempt.provider !== "SSLCommerz") {
+    throw new ApiError(409, "CONFLICT", "Payment attempt belongs to a different provider.");
+  }
+
+  // Persist the val_id hint so a later client-triggered verification can reuse it.
+  if (attempt.attemptStatus === "Pending" && attempt.providerValidationId !== valId) {
+    await setProviderValidationIdById(attempt._id, valId, new Date());
+  }
+
+  const result = await settleFromValidatedReference(valId, attempt, channel);
+  return { outcome: result.outcome, bookingId: result.bookingId };
+}
+
+/** Called by the Customer verification endpoint after the SSLCommerz redirect. */
+export async function refreshAttemptFromSSLCommerz(
+  attempt: StoredPaymentAttemptDocument,
+  validationIdHint?: string,
+): Promise<StoredPaymentAttemptDocument> {
+  if (attempt.attemptStatus !== "Pending") return attempt;
+
+  const valId = attempt.providerValidationId ?? readValidationId(validationIdHint);
+  if (!valId) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "The payment provider has not confirmed this attempt yet.",
+    );
+  }
+
+  if (!attempt.providerValidationId) {
+    await setProviderValidationIdById(attempt._id, valId, new Date());
+  }
+
+  const result = await settleFromValidatedReference(valId, attempt);
+  return result.attempt;
 }
