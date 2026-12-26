@@ -84,10 +84,13 @@ export function assertAllowedBodyKeys(
   const allowedSet = new Set(allowed);
 
   for (const [key, value] of Object.entries(raw)) {
-    if (PRIVILEGED_FIELDS.has(key)) {
-      details.push({ field: key, message: "This field cannot be supplied by the client." });
-    } else if (!allowedSet.has(key)) {
-      details.push({ field: key, message: "Unknown request field." });
+    if (!allowedSet.has(key)) {
+      details.push({
+        field: key,
+        message: PRIVILEGED_FIELDS.has(key)
+          ? "This field cannot be supplied by the client."
+          : "Unknown request field.",
+      });
     } else if (value === undefined) {
       details.push({ field: key, message: "Must not be undefined." });
     }

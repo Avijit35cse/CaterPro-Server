@@ -6,11 +6,10 @@ import { requireRole } from "../../middlewares/authorize.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
 import { ApiError } from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
-import { listBookings } from "../bookings/booking.repository.js";
+import { countBookings, listBookings } from "../bookings/booking.repository.js";
 import { listPackages } from "../packages/package.repository.js";
 import { toBookingDto, toManagerAccessRequestDto, toPackageDto, toUserDto } from "../shared/dto.js";
 import {
-  assertAllowedBodyKeys,
   assertAllowedQueryKeys,
   buildPaginationMeta,
   escapeRegex,
@@ -23,6 +22,15 @@ import {
   parseString,
   throwIfInvalid,
 } from "../shared/validation.js";
+import {
+  assertManagerApprovalEligible,
+  assertNotSelfManagerAccessDecision,
+  assertNotSelfRoleChange,
+  managerAccessApprovalRole,
+  parseAdminRoleChangeInput,
+  parseManagerAccessDecisionInput,
+  parseManagerActivationInput,
+} from "./admin-user-rules.js";
 import {
   countManagerAccessRequests,
   decidePendingManagerAccessRequestById,
@@ -40,7 +48,7 @@ import {
   setManagerActiveById,
   setRoleById,
 } from "./user.repository.js";
-import { USER_ROLES, type UserDocument } from "./user.types.js";
+import type { UserDocument } from "./user.types.js";
 
 export const adminUsersRouter = Router();
 export const adminAccessRequestsRouter = Router();
@@ -99,10 +107,12 @@ adminUsersRouter.get(
       if (!user || user.role !== "Customer") {
         throw new ApiError(404, "NOT_FOUND", "Customer not found.");
       }
-      const bookings = await listBookings({
-        filter: { customerId: userId },
-        pagination: { skip: 0, limit: 100 },
-      });
+      const [total, pending, confirmed, completedEvents] = await Promise.all([
+        countBookings({ customerId: userId }),
+        countBookings({ customerId: userId, bookingStatus: "Pending" }),
+        countBookings({ customerId: userId, bookingStatus: "Confirmed" }),
+        countBookings({ customerId: userId, eventProgress: "Completed" }),
+      ]);
       const dto = toUserDto(user);
       sendSuccess(res, {
         id: dto.id,
@@ -110,10 +120,10 @@ adminUsersRouter.get(
         email: dto.email,
         profile: dto.profile,
         bookingSummary: {
-          total: bookings.length,
-          pending: bookings.filter((booking) => booking.bookingStatus === "Pending").length,
-          confirmed: bookings.filter((booking) => booking.bookingStatus === "Confirmed").length,
-          completedEvents: bookings.filter((booking) => booking.eventProgress === "Completed").length,
+          total,
+          pending,
+          confirmed,
+          completedEvents,
         },
       });
     } catch (error) {
@@ -208,13 +218,9 @@ adminUsersRouter.patch(
   requireRole("Admin"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(req.body, ["managerActive"], details);
-      const managerActive = parseBoolean(body.managerActive, "managerActive", details);
-      throwIfInvalid(details);
-
+      const { managerActive } = parseManagerActivationInput(req.body);
       const userId = parseObjectIdParam(req.params.userId, "userId");
-      const updated = await setManagerActiveById(userId, managerActive!, new Date());
+      const updated = await setManagerActiveById(userId, managerActive, new Date());
       if (!updated) {
         throw new ApiError(404, "NOT_FOUND", "Catering Manager not found.");
       }
@@ -231,13 +237,12 @@ adminUsersRouter.patch(
   requireRole("Admin"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(req.body, ["role"], details);
-      const role = parseEnumValue(body.role, "role", USER_ROLES, details);
-      throwIfInvalid(details);
-
+      const { role } = parseAdminRoleChangeInput(req.body);
       const userId = parseObjectIdParam(req.params.userId, "userId");
-      const updated = await setRoleById(userId, role!, new Date());
+      const adminId = getTrustedUserId(req);
+      assertNotSelfRoleChange(adminId, userId);
+
+      const updated = await setRoleById(userId, role, new Date());
       if (!updated) {
         throw new ApiError(404, "NOT_FOUND", "User not found.");
       }
@@ -337,31 +342,29 @@ adminAccessRequestsRouter.patch(
   requireRole("Admin"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(req.body, ["decision"], details);
-      const decision = parseEnumValue(
-        body.decision,
-        "decision",
-        ["Approved", "Rejected"],
-        details,
-      );
-      throwIfInvalid(details);
-
+      const { decision } = parseManagerAccessDecisionInput(req.body);
       const requestId = parseObjectIdParam(req.params.requestId, "requestId");
       const adminId = getTrustedUserId(req);
       const existing = await findManagerAccessRequestById(requestId);
       if (!existing) {
         throw new ApiError(404, "NOT_FOUND", "Manager access request not found.");
       }
+      assertNotSelfManagerAccessDecision(adminId, existing.userId);
       if (existing.status !== "Pending") {
         throw new ApiError(409, "CONFLICT", "This manager access request has already been decided.");
       }
 
       const updated = await withMongoTransaction(async (session) => {
+        const targetUser = await findUserById(
+          existing.userId,
+          session ? { session } : undefined,
+        );
+        assertManagerApprovalEligible(decision, targetUser);
+
         const decided = await decidePendingManagerAccessRequestById(
           requestId,
           {
-            status: decision!,
+            status: decision,
             review: { decidedBy: adminId, decidedAt: new Date() },
             updatedAt: new Date(),
           },
@@ -371,14 +374,18 @@ adminAccessRequestsRouter.patch(
           throw new ApiError(409, "CONFLICT", "This manager access request has already been decided.");
         }
 
-        const user = decision === "Approved"
+        const activationRole = managerAccessApprovalRole(decision);
+        const user = activationRole
           ? await setRoleById(
               existing.userId,
-              "Catering Manager",
+              activationRole,
               new Date(),
               session ? { session } : undefined,
             )
-          : await findUserById(existing.userId, session ? { session } : undefined);
+          : targetUser;
+        if (activationRole && !user) {
+          throw new ApiError(409, "CONFLICT", "The request user could not be updated.");
+        }
 
         return { decided, user };
       });

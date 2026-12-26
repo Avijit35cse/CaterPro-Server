@@ -16,6 +16,7 @@ import type {
   UserProfileDocument,
   UserRole,
 } from "./user.types.js";
+import { buildManagerActivationFilter } from "./admin-user-rules.js";
 
 export interface UserRepoDeps {
   readonly session?: ClientSession;
@@ -237,7 +238,7 @@ export async function setManagerActiveById(
   const collection = await getUsersCollection();
 
   return collection.findOneAndUpdate(
-    { _id: userId, role: "Catering Manager" },
+    buildManagerActivationFilter(userId),
     { $set: { managerActive, updatedAt } },
     {
       ...withSession(deps),

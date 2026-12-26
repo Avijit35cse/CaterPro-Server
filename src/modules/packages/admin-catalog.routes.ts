@@ -8,7 +8,6 @@ import { sendSuccess, sendNoContent } from "../../utils/http.js";
 import { countBookingsByPackageId } from "../bookings/booking.repository.js";
 import { toCategoryDto, toPackageDto } from "../shared/dto.js";
 import {
-  assertAllowedBodyKeys,
   assertAllowedQueryKeys,
   buildPaginationMeta,
   escapeRegex,
@@ -18,6 +17,12 @@ import {
   throwIfInvalid,
 } from "../shared/validation.js";
 import { findUserById } from "../users/user.repository.js";
+import {
+  assertCategoryDeletable,
+  assertPackageDeletable,
+  parseCategoryCreateInput,
+  parseCategoryUpdateInput,
+} from "./admin-catalog-rules.js";
 import {
   countCategories,
   createCategory,
@@ -80,22 +85,11 @@ adminCategoriesRouter.post(
   requireRole("Admin"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(
-        req.body,
-        ["name", "description", "imageOrIcon"],
-        details,
-      );
-      const name = parseString(body.name, "name", { required: true, maxLength: 160 }, details);
-      const description = parseString(body.description, "description", { maxLength: 2000 }, details);
-      const imageOrIcon = parseString(body.imageOrIcon, "imageOrIcon", { maxLength: 1000 }, details);
-      throwIfInvalid(details);
+      const input = parseCategoryCreateInput(req.body);
 
       const now = new Date();
       const category = await createCategory({
-        name: name!,
-        ...(description !== undefined ? { description } : {}),
-        ...(imageOrIcon !== undefined ? { imageOrIcon } : {}),
+        ...input,
         createdAt: now,
         updatedAt: now,
       } as CategoryInsertDocument);
@@ -118,25 +112,7 @@ adminCategoriesRouter.patch(
   async (req, res, next) => {
     try {
       const categoryId = parseObjectIdParam(req.params.categoryId, "categoryId");
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(
-        req.body,
-        ["name", "description", "imageOrIcon"],
-        details,
-      );
-      const name = parseString(body.name, "name", { maxLength: 160 }, details);
-      const description = parseString(body.description, "description", { maxLength: 2000 }, details);
-      const imageOrIcon = parseString(body.imageOrIcon, "imageOrIcon", { maxLength: 1000 }, details);
-      throwIfInvalid(details);
-
-      const update = {
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(imageOrIcon !== undefined ? { imageOrIcon } : {}),
-      };
-      if (Object.keys(update).length === 0) {
-        throw new ApiError(422, "VALIDATION_ERROR", "At least one permitted field is required.");
-      }
+      const update = parseCategoryUpdateInput(req.body);
 
       const updated = await updateCategoryById(categoryId, update, new Date());
       if (!updated) {
@@ -160,14 +136,7 @@ adminCategoriesRouter.delete(
       if (!category) {
         throw new ApiError(404, "NOT_FOUND", "Category not found.");
       }
-      const linked = await countPackagesByCategoryId(category._id);
-      if (linked > 0) {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "This category is referenced by packages and cannot be deleted.",
-        );
-      }
+      assertCategoryDeletable(await countPackagesByCategoryId(category._id));
       const deleted = await deleteCategoryById(category._id);
       if (!deleted) {
         throw new ApiError(404, "NOT_FOUND", "Category not found.");
@@ -241,7 +210,15 @@ adminPackagesRouter.patch(
   async (req, res, next) => {
     try {
       const packageId = parseObjectIdParam(req.params.packageId, "packageId");
-      const fields = parsePackageFields(req.body, { partial: true, allowFeatured: true });
+      const existingPackage = await findPackageById(packageId);
+      if (!existingPackage) {
+        throw new ApiError(404, "NOT_FOUND", "Package not found.");
+      }
+      const fields = parsePackageFields(req.body, {
+        partial: true,
+        allowFeatured: true,
+        existingMenuItems: existingPackage.menuItems,
+      });
       if (Object.keys(fields).length === 0) {
         throw new ApiError(422, "VALIDATION_ERROR", "At least one permitted field is required.");
       }
@@ -276,14 +253,7 @@ adminPackagesRouter.delete(
       if (!pkg) {
         throw new ApiError(404, "NOT_FOUND", "Package not found.");
       }
-      const linked = await countBookingsByPackageId(pkg._id);
-      if (linked > 0) {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "This package has historical bookings and cannot be removed without preserving history.",
-        );
-      }
+      assertPackageDeletable(await countBookingsByPackageId(pkg._id));
       const deleted = await deletePackageById(pkg._id);
       if (!deleted) {
         throw new ApiError(404, "NOT_FOUND", "Package not found.");

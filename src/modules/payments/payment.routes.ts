@@ -1,3 +1,4 @@
+
 import { randomBytes } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { ObjectId } from "mongodb";
@@ -9,7 +10,10 @@ import {
 } from "../../lib/sslcommerz.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
-import { paymentRateLimit, webhookRateLimit } from "../../middlewares/rate-limit.middleware.js";
+import {
+  paymentRateLimit,
+  webhookRateLimit,
+} from "../../middlewares/rate-limit.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
 import { ApiError, UpstreamServiceError } from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
@@ -32,6 +36,7 @@ import {
   throwIfInvalid,
 } from "../shared/validation.js";
 import {
+  appendPendingPaymentAttemptEventById,
   countPaymentAttempts,
   createPaymentAttempt,
   findPaymentAttemptById,
@@ -77,16 +82,27 @@ interface InitiationDescriptor {
 
 function getIdempotencyKey(req: Request): string | undefined {
   const raw = req.get("idempotency-key");
+
   if (!raw) return undefined;
+
   const trimmed = raw.trim();
-  return /^[\w-]{8,128}$/.test(trimmed) ? trimmed : undefined;
+
+  return /^[\w-]{8,128}$/.test(trimmed)
+    ? trimmed
+    : undefined;
 }
 
 function getCallbackBaseUrl(): string {
   const environment = getEnvironment();
-  const baseUrl = environment.sslCommerzCallbackBaseUrl ?? environment.betterAuthUrl;
 
-  if (environment.sslCommerzIsLive && !baseUrl.startsWith("https://")) {
+  const baseUrl =
+    environment.sslCommerzCallbackBaseUrl ??
+    environment.betterAuthUrl;
+
+  if (
+    environment.sslCommerzIsLive &&
+    !baseUrl.startsWith("https://")
+  ) {
     throw new UpstreamServiceError(
       "SSLCommerz Live requires an HTTPS callback base URL.",
     );
@@ -103,7 +119,9 @@ function buildCallbackUrl(
     `/api/v1/webhooks/sslcommerz/${channel}`,
     getCallbackBaseUrl(),
   );
+
   url.searchParams.set("attemptId", attemptId);
+
   return url.toString();
 }
 
@@ -114,54 +132,96 @@ async function respondWithAttemptList(
   allowedKeys: readonly string[],
 ): Promise<void> {
   const details: ApiErrorDetail[] = [];
+
   assertAllowedQueryKeys(req.query, allowedKeys, details);
+
   const pagination = parsePaginationQuery(req.query, details);
+
   const attemptStatus = parseEnumValue(
     req.query.attemptStatus,
     "attemptStatus",
     PAYMENT_ATTEMPT_STATUSES,
     details,
   );
+
   const bookingId =
     req.query.bookingId !== undefined
       ? parseObjectIdParam(req.query.bookingId, "bookingId")
       : undefined;
+
   const customerId =
     req.query.customerId !== undefined
       ? parseObjectIdParam(req.query.customerId, "customerId")
       : undefined;
+
   const managerId =
     req.query.managerId !== undefined
       ? parseObjectIdParam(req.query.managerId, "managerId")
       : undefined;
-  const createdAtFrom = parseIsoDate(req.query.createdAtFrom, "createdAtFrom", {}, details);
-  const createdAtTo = parseIsoDate(req.query.createdAtTo, "createdAtTo", {}, details);
+
+  const createdAtFrom = parseIsoDate(
+    req.query.createdAtFrom,
+    "createdAtFrom",
+    {},
+    details,
+  );
+
+  const createdAtTo = parseIsoDate(
+    req.query.createdAtTo,
+    "createdAtTo",
+    {},
+    details,
+  );
+
   throwIfInvalid(details);
 
-  const conditions: MongoFilter<PaymentAttemptDocument>[] = [baseFilter];
+  const conditions: MongoFilter<PaymentAttemptDocument>[] = [
+    baseFilter,
+  ];
+
   if (attemptStatus) conditions.push({ attemptStatus });
   if (bookingId) conditions.push({ bookingId });
   if (customerId) conditions.push({ customerId });
   if (managerId) conditions.push({ managerId });
+
   if (createdAtFrom || createdAtTo) {
-    const createdAt: { $gte?: Date; $lte?: Date } = {};
+    const createdAt: {
+      $gte?: Date;
+      $lte?: Date;
+    } = {};
+
     if (createdAtFrom) createdAt.$gte = createdAtFrom;
     if (createdAtTo) createdAt.$lte = createdAtTo;
+
     conditions.push({ createdAt });
   }
 
   const filter: MongoFilter<PaymentAttemptDocument> =
-    conditions.length === 1 ? conditions[0]! : { $and: conditions };
+    conditions.length === 1
+      ? conditions[0]!
+      : { $and: conditions };
+
   const [attempts, total] = await Promise.all([
-    listPaymentAttempts({ filter, pagination: pagination!.options }),
+    listPaymentAttempts({
+      filter,
+      pagination: pagination!.options,
+    }),
     countPaymentAttempts(filter),
   ]);
 
-  sendSuccess(res, attempts.map(toPaymentAttemptDto), {
-    meta: {
-      pagination: buildPaginationMeta(pagination!.page, pagination!.limit, total),
+  sendSuccess(
+    res,
+    attempts.map(toPaymentAttemptDto),
+    {
+      meta: {
+        pagination: buildPaginationMeta(
+          pagination!.page,
+          pagination!.limit,
+          total,
+        ),
+      },
     },
-  });
+  );
 }
 
 async function initiateSSLCommerzCheckout(
@@ -189,18 +249,30 @@ async function initiateSSLCommerzCheckout(
       amount: amountBdt,
       currency: "BDT",
       customer: {
-        name: customer?.name ?? "CaterPro Customer",
-        email: customer?.email ?? "",
+        name: customer.name ?? "CaterPro Customer",
+        email: customer.email,
         phone: contactNumber,
-        ...(customer?.profile?.address
+        ...(customer.profile?.address
           ? { address: customer.profile.address }
           : {}),
       },
       productName: `CaterPro booking ${bookingReference}`,
-      successUrl: buildCallbackUrl("success", attemptId.toHexString()),
-      failUrl: buildCallbackUrl("fail", attemptId.toHexString()),
-      cancelUrl: buildCallbackUrl("cancel", attemptId.toHexString()),
-      ipnUrl: buildCallbackUrl("ipn", attemptId.toHexString()),
+      successUrl: buildCallbackUrl(
+        "success",
+        attemptId.toHexString(),
+      ),
+      failUrl: buildCallbackUrl(
+        "fail",
+        attemptId.toHexString(),
+      ),
+      cancelUrl: buildCallbackUrl(
+        "cancel",
+        attemptId.toHexString(),
+      ),
+      ipnUrl: buildCallbackUrl(
+        "ipn",
+        attemptId.toHexString(),
+      ),
     });
 
     const updated = await setProviderSessionIdById(
@@ -208,8 +280,11 @@ async function initiateSSLCommerzCheckout(
       session.sessionKey,
       new Date(),
     );
+
     if (!updated) {
-      throw new UpstreamServiceError("The payment attempt is no longer pending.");
+      throw new UpstreamServiceError(
+        "The payment attempt is no longer pending.",
+      );
     }
 
     return {
@@ -217,22 +292,31 @@ async function initiateSSLCommerzCheckout(
       providerSessionId: session.sessionKey,
     };
   } catch (error) {
-    if (error instanceof UpstreamServiceError) {
-      await markPendingPaymentAttemptFailedById(attemptId, {
-        failedAt: new Date(),
-        updatedAt: new Date(),
-        verificationEvent: {
-          reason: "checkout_initiation_failed",
-          processedAt: new Date().toISOString(),
-        },
-      });
+    /*
+     * IMPORTANT:
+     * Do not mark the attempt Failed here.
+     *
+     * The provider may have created a checkout session even when
+     * the response was lost or local persistence failed.
+     *
+     * The attempt remains Pending until provider-side verification
+     * establishes its actual outcome.
+     */
+    if (error instanceof ApiError) {
       throw error;
     }
-    throw new UpstreamServiceError("SSLCommerz checkout could not be initiated.");
+
+    throw new UpstreamServiceError(
+      "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
+    );
   }
 }
 
-/** POST /api/v1/bookings/:bookingId/payment-attempts (FR-CUS-007, BR-PAY-001/002/006). */
+/**
+ * POST /api/v1/bookings/:bookingId/payment-attempts
+ *
+ * FR-CUS-007, BR-PAY-001/002/006
+ */
 bookingPaymentAttemptsRouter.post(
   "/:bookingId/payment-attempts",
   requireAuth,
@@ -241,16 +325,30 @@ bookingPaymentAttemptsRouter.post(
   async (req, res, next) => {
     try {
       const details: ApiErrorDetail[] = [];
+
       assertAllowedBodyKeys(req.body, [], details);
       throwIfInvalid(details);
 
-      const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
+      const bookingId = parseObjectIdParam(
+        req.params.bookingId,
+        "bookingId",
+      );
+
       const customerId = getTrustedUserId(req);
-      const booking = await findBookingByIdForCustomer(bookingId, customerId);
+
+      const booking = await findBookingByIdForCustomer(
+        bookingId,
+        customerId,
+      );
 
       if (!booking) {
-        throw new ApiError(404, "NOT_FOUND", "Booking not found.");
+        throw new ApiError(
+          404,
+          "NOT_FOUND",
+          "Booking not found.",
+        );
       }
+
       if (
         booking.bookingStatus !== "Confirmed" ||
         booking.eventProgress !== "Completed" ||
@@ -262,6 +360,7 @@ bookingPaymentAttemptsRouter.post(
           "Payment requires your own Confirmed, Completed booking with no verified successful payment.",
         );
       }
+
       if (booking.pricingSnapshot.currency !== "BDT") {
         throw new ApiError(
           409,
@@ -271,11 +370,20 @@ bookingPaymentAttemptsRouter.post(
       }
 
       const idempotencyKey = getIdempotencyKey(req);
-      const cacheKey = `${customerId.toHexString()}:${bookingId.toHexString()}:${idempotencyKey}`;
+
+      const cacheKey =
+        `${customerId.toHexString()}:` +
+        `${bookingId.toHexString()}:` +
+        `${idempotencyKey}`;
+
       if (idempotencyKey) {
         const cached = idempotencyCache.get(cacheKey);
+
         if (cached && cached.expiresAt > Date.now()) {
-          const existing = await findPaymentAttemptById(new ObjectId(cached.attemptId));
+          const existing = await findPaymentAttemptById(
+            new ObjectId(cached.attemptId),
+          );
+
           if (
             existing &&
             existing.attemptStatus === "Pending" &&
@@ -285,7 +393,8 @@ bookingPaymentAttemptsRouter.post(
               res,
               {
                 attemptId: existing._id.toHexString(),
-                internalTransactionId: existing.internalTransactionId,
+                internalTransactionId:
+                  existing.internalTransactionId,
                 amount: existing.amount.toString(),
                 currency: existing.currency,
                 provider: existing.provider,
@@ -297,8 +406,10 @@ bookingPaymentAttemptsRouter.post(
               },
               { status: 200 },
             );
+
             return;
           }
+
           idempotencyCache.delete(cacheKey);
         } else if (cached) {
           idempotencyCache.delete(cacheKey);
@@ -306,7 +417,10 @@ bookingPaymentAttemptsRouter.post(
       }
 
       const now = new Date();
-      const internalTransactionId = `CPTX-${randomBytes(12).toString("hex")}`;
+
+      const internalTransactionId =
+        `CPTX-${randomBytes(12).toString("hex")}`;
+
       const attempt = await createPaymentAttempt({
         internalTransactionId,
         bookingId: booking._id,
@@ -321,11 +435,17 @@ bookingPaymentAttemptsRouter.post(
         updatedAt: now,
       });
 
-      if (parseBdtToPoisha(attempt.amount.toString()) === null) {
-        await markPendingPaymentAttemptFailedById(attempt._id, {
-          failedAt: new Date(),
-          updatedAt: new Date(),
-        });
+      if (
+        parseBdtToPoisha(attempt.amount.toString()) === null
+      ) {
+        await markPendingPaymentAttemptFailedById(
+          attempt._id,
+          {
+            failedAt: new Date(),
+            updatedAt: new Date(),
+          },
+        );
+
         throw new ApiError(
           409,
           "CONFLICT",
@@ -369,13 +489,19 @@ bookingPaymentAttemptsRouter.post(
   },
 );
 
-/** GET /api/v1/bookings/:bookingId/payment-attempts */
+/**
+ * GET /api/v1/bookings/:bookingId/payment-attempts
+ */
 bookingPaymentAttemptsRouter.get(
   "/:bookingId/payment-attempts",
   requireAuth,
   async (req, res, next) => {
     try {
-      const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
+      const bookingId = parseObjectIdParam(
+        req.params.bookingId,
+        "bookingId",
+      );
+
       const userId = getTrustedUserId(req);
       const role = req.auth!.trustedRole;
 
@@ -383,11 +509,21 @@ bookingPaymentAttemptsRouter.get(
         role === "Admin"
           ? await findBookingById(bookingId)
           : role === "Customer"
-            ? await findBookingByIdForCustomer(bookingId, userId)
-            : await findBookingByIdForManager(bookingId, userId);
+            ? await findBookingByIdForCustomer(
+                bookingId,
+                userId,
+              )
+            : await findBookingByIdForManager(
+                bookingId,
+                userId,
+              );
 
       if (!booking) {
-        throw new ApiError(404, "NOT_FOUND", "Booking not found.");
+        throw new ApiError(
+          404,
+          "NOT_FOUND",
+          "Booking not found.",
+        );
       }
 
       await respondWithAttemptList(
@@ -402,13 +538,19 @@ bookingPaymentAttemptsRouter.get(
   },
 );
 
-/** GET /api/v1/payment-attempts/:attemptId */
+/**
+ * GET /api/v1/payment-attempts/:attemptId
+ */
 paymentAttemptsRouter.get(
   "/:attemptId",
   requireAuth,
   async (req, res, next) => {
     try {
-      const attemptId = parseObjectIdParam(req.params.attemptId, "attemptId");
+      const attemptId = parseObjectIdParam(
+        req.params.attemptId,
+        "attemptId",
+      );
+
       const userId = getTrustedUserId(req);
       const role = req.auth!.trustedRole;
 
@@ -416,11 +558,21 @@ paymentAttemptsRouter.get(
         role === "Admin"
           ? await findPaymentAttemptById(attemptId)
           : role === "Customer"
-            ? await findPaymentAttemptByIdForCustomer(attemptId, userId)
-            : await findPaymentAttemptByIdForManager(attemptId, userId);
+            ? await findPaymentAttemptByIdForCustomer(
+                attemptId,
+                userId,
+              )
+            : await findPaymentAttemptByIdForManager(
+                attemptId,
+                userId,
+              );
 
       if (!attempt) {
-        throw new ApiError(404, "NOT_FOUND", "Payment attempt not found.");
+        throw new ApiError(
+          404,
+          "NOT_FOUND",
+          "Payment attempt not found.",
+        );
       }
 
       sendSuccess(res, toPaymentAttemptDto(attempt));
@@ -430,7 +582,11 @@ paymentAttemptsRouter.get(
   },
 );
 
-/** POST /api/v1/payment-attempts/:attemptId/verification (FR-PAY-006/007). */
+/**
+ * POST /api/v1/payment-attempts/:attemptId/verification
+ *
+ * FR-PAY-006/007
+ */
 paymentAttemptsRouter.post(
   "/:attemptId/verification",
   requireAuth,
@@ -439,27 +595,51 @@ paymentAttemptsRouter.post(
   async (req, res, next) => {
     try {
       const details: ApiErrorDetail[] = [];
-      assertAllowedBodyKeys(req.body, ["validationId"], details);
+
+      assertAllowedBodyKeys(
+        req.body,
+        ["validationId"],
+        details,
+      );
+
       const validationId = req.body?.validationId;
 
       if (
         validationId !== undefined &&
-        (typeof validationId !== "string" || !/^\S{1,100}$/.test(validationId.trim()))
+        (
+          typeof validationId !== "string" ||
+          !/^\S{1,100}$/.test(validationId.trim())
+        )
       ) {
         details.push({
           field: "validationId",
-          message: "Must be a provider validation reference of up to 100 characters.",
+          message:
+            "Must be a provider validation reference of up to 100 characters.",
         });
       }
+
       throwIfInvalid(details);
 
-      const attemptId = parseObjectIdParam(req.params.attemptId, "attemptId");
+      const attemptId = parseObjectIdParam(
+        req.params.attemptId,
+        "attemptId",
+      );
+
       const customerId = getTrustedUserId(req);
-      const attempt = await findPaymentAttemptByIdForCustomer(attemptId, customerId);
+
+      const attempt = await findPaymentAttemptByIdForCustomer(
+        attemptId,
+        customerId,
+      );
 
       if (!attempt) {
-        throw new ApiError(404, "NOT_FOUND", "Payment attempt not found.");
+        throw new ApiError(
+          404,
+          "NOT_FOUND",
+          "Payment attempt not found.",
+        );
       }
+
       if (attempt.attemptStatus === "Failed") {
         throw new ApiError(
           409,
@@ -470,15 +650,26 @@ paymentAttemptsRouter.post(
 
       const refreshed = await refreshAttemptFromSSLCommerz(
         attempt,
-        typeof validationId === "string" ? validationId.trim() : undefined,
+        typeof validationId === "string"
+          ? validationId.trim()
+          : undefined,
       );
-      const booking = await findBookingByIdForCustomer(refreshed.bookingId, customerId);
+
+      const booking = await findBookingByIdForCustomer(
+        refreshed.bookingId,
+        customerId,
+      );
 
       sendSuccess(res, {
         attemptId: refreshed._id.toHexString(),
         attemptStatus: refreshed.attemptStatus,
-        bookingPaymentOutcome: booking?.bookingPaymentOutcome ?? "Awaiting Payment",
-        ...(refreshed.verifiedAt ? { verifiedAt: refreshed.verifiedAt.toISOString() } : {}),
+        bookingPaymentOutcome:
+          booking?.bookingPaymentOutcome ?? "Awaiting Payment",
+        ...(refreshed.verifiedAt
+          ? {
+              verifiedAt: refreshed.verifiedAt.toISOString(),
+            }
+          : {}),
       });
     } catch (error) {
       next(error);
@@ -486,6 +677,9 @@ paymentAttemptsRouter.post(
   },
 );
 
+/**
+ * GET /api/v1/customer/payment-attempts
+ */
 customerPaymentAttemptsRouter.get(
   "/payment-attempts",
   requireAuth,
@@ -495,8 +689,17 @@ customerPaymentAttemptsRouter.get(
       await respondWithAttemptList(
         req,
         res,
-        { customerId: getTrustedUserId(req) },
-        ["attemptStatus", "bookingId", "createdAtFrom", "createdAtTo", "page", "limit"],
+        {
+          customerId: getTrustedUserId(req),
+        },
+        [
+          "attemptStatus",
+          "bookingId",
+          "createdAtFrom",
+          "createdAtTo",
+          "page",
+          "limit",
+        ],
       );
     } catch (error) {
       next(error);
@@ -504,6 +707,9 @@ customerPaymentAttemptsRouter.get(
   },
 );
 
+/**
+ * GET /api/v1/manager/payment-attempts
+ */
 managerPaymentAttemptsRouter.get(
   "/payment-attempts",
   requireAuth,
@@ -513,7 +719,9 @@ managerPaymentAttemptsRouter.get(
       await respondWithAttemptList(
         req,
         res,
-        { managerId: getTrustedUserId(req) },
+        {
+          managerId: getTrustedUserId(req),
+        },
         [
           "attemptStatus",
           "bookingId",
@@ -530,6 +738,9 @@ managerPaymentAttemptsRouter.get(
   },
 );
 
+/**
+ * GET /api/v1/admin/payment-attempts
+ */
 adminPaymentAttemptsRouter.get(
   "/payment-attempts",
   requireAuth,
@@ -557,122 +768,265 @@ adminPaymentAttemptsRouter.get(
   },
 );
 
+/**
+ * Builds a fixed frontend redirect URL.
+ * No callback-supplied redirect URL is accepted.
+ */
 function bookingRedirectUrl(
   bookingId: ObjectId | undefined,
-  paymentStatus: "returned" | "failed" | "cancelled" | "review",
+  paymentStatus: "returned" | "failed" | "review",
 ): string {
   const clientUrl = getEnvironment().clientUrl;
+
   const path = bookingId
     ? `/dashboard/customer/bookings/${bookingId.toHexString()}`
     : "/dashboard/customer/bookings";
+
   const url = new URL(path, clientUrl);
+
   url.searchParams.set("payment", paymentStatus);
+
   return url.toString();
 }
 
 /**
- * Resolves the attempt from untrusted notification hints for redirect/marking only.
- * Settlement never uses these hints as authority.
+ * Resolves an attempt from untrusted notification hints.
+ *
+ * This function is used only for audit/redirect context.
+ * It must never be used as proof of payment.
  */
-async function findAttemptFromNotificationHint(req: Request) {
+async function findAttemptFromNotificationHint(
+  req: Request,
+) {
   const tranId = req.body?.tran_id;
-  if (typeof tranId === "string" && /^\S{1,64}$/.test(tranId.trim())) {
-    const byTranId = await findPaymentAttemptByInternalTransactionId(tranId.trim());
+
+  if (
+    typeof tranId === "string" &&
+    /^\S{1,64}$/.test(tranId.trim())
+  ) {
+    const byTranId =
+      await findPaymentAttemptByInternalTransactionId(
+        tranId.trim(),
+      );
+
     if (byTranId) return byTranId;
   }
 
   const attemptId = req.query.attemptId;
-  if (typeof attemptId === "string" && ObjectId.isValid(attemptId)) {
-    return findPaymentAttemptById(new ObjectId(attemptId));
+
+  if (
+    typeof attemptId === "string" &&
+    ObjectId.isValid(attemptId)
+  ) {
+    return findPaymentAttemptById(
+      new ObjectId(attemptId),
+    );
   }
 
   return null;
 }
 
-/** Marks a non-validated fail/cancel notification as a failed attempt (never Paid). */
-async function recordNonSettlingNotificationFailure(
+/**
+ * Unverified callbacks are audit-only.
+ *
+ * A fail/cancel/IPN callback without val_id cannot change
+ * a Pending payment attempt to Failed.
+ */
+async function recordUnverifiedNotification(
   req: Request,
   channel: SSLCommerzNotificationChannel,
 ): Promise<ObjectId | undefined> {
   const attempt = await findAttemptFromNotificationHint(req);
+
   if (!attempt) return undefined;
 
   const now = new Date();
-  await markPendingPaymentAttemptFailedById(attempt._id, {
-    failedAt: now,
-    updatedAt: now,
-    verificationEvent: {
-      eventType: "sslcommerz_notification_non_success",
+
+  await appendPendingPaymentAttemptEventById(
+    attempt._id,
+    {
+      eventType: "sslcommerz_unverified_notification_received",
       channel,
-      tranId: typeof req.body?.tran_id === "string" ? req.body.tran_id : undefined,
+      ...(typeof req.body?.tran_id === "string"
+        ? {
+            receivedTranId: req.body.tran_id.slice(0, 64),
+          }
+        : {}),
       processedAt: now.toISOString(),
+      statusChanged: false,
     },
-  });
+    now,
+  );
 
   return attempt.bookingId;
 }
 
-/** Browser-facing SSLCommerz success callback; settles only after backend validation. */
-sslCommerzWebhookRouter.post("/success", webhookRateLimit, async (req, res, next) => {
-  try {
-    const result = await processSSLCommerzNotification(req.body ?? {}, "success");
-    const status =
-      result.outcome === "failed"
-        ? "failed"
-        : result.outcome === "risk_review"
-          ? "review"
-          : "returned";
-    res.redirect(303, bookingRedirectUrl(result.bookingId, status));
-  } catch (error) {
-    next(error);
+/**
+ * Maps the actual backend-verified result to a frontend redirect state.
+ */
+function getRedirectStatus(
+  outcome:
+    | "settled"
+    | "already_paid"
+    | "failed"
+    | "risk_review",
+): "returned" | "failed" | "review" {
+  switch (outcome) {
+    case "failed":
+      return "failed";
+
+    case "risk_review":
+      return "review";
+
+    case "settled":
+    case "already_paid":
+      return "returned";
   }
-});
+}
 
 /**
- * Browser-facing SSLCommerz fail/cancel callbacks never mark a payment paid based on
- * callback fields alone. If a `val_id` is supplied, the provider is still queried
- * server-side so an actually successful transaction is not left unrecorded.
+ * Browser-facing SSLCommerz success callback.
+ *
+ * Payment settlement happens only after server-side provider validation.
  */
-sslCommerzWebhookRouter.post("/fail", webhookRateLimit, async (req, res, next) => {
-  try {
-    let bookingId: ObjectId | undefined;
-    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
-      const result = await processSSLCommerzNotification(req.body, "fail");
-      bookingId = result.bookingId;
-    } else {
-      bookingId = await recordNonSettlingNotificationFailure(req, "fail");
-    }
-    res.redirect(303, bookingRedirectUrl(bookingId, "failed"));
-  } catch (error) {
-    next(error);
-  }
-});
+sslCommerzWebhookRouter.post(
+  "/success",
+  webhookRateLimit,
+  async (req, res, next) => {
+    try {
+      const result = await processSSLCommerzNotification(
+        req.body ?? {},
+        "success",
+      );
 
-sslCommerzWebhookRouter.post("/cancel", webhookRateLimit, async (req, res, next) => {
-  try {
-    let bookingId: ObjectId | undefined;
-    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
-      const result = await processSSLCommerzNotification(req.body, "cancel");
-      bookingId = result.bookingId;
-    } else {
-      bookingId = await recordNonSettlingNotificationFailure(req, "cancel");
+      res.redirect(
+        303,
+        bookingRedirectUrl(
+          result.bookingId,
+          getRedirectStatus(result.outcome),
+        ),
+      );
+    } catch (error) {
+      next(error);
     }
-    res.redirect(303, bookingRedirectUrl(bookingId, "cancelled"));
-  } catch (error) {
-    next(error);
-  }
-});
+  },
+);
 
-/** Server-to-server SSLCommerz IPN; settles only after backend validation. */
-sslCommerzWebhookRouter.post("/ipn", webhookRateLimit, async (req, res, next) => {
-  try {
-    if (typeof req.body?.val_id === "string" && req.body.val_id.trim()) {
-      await processSSLCommerzNotification(req.body, "ipn");
-    } else {
-      await recordNonSettlingNotificationFailure(req, "ipn");
+/**
+ * Browser-facing fail callback.
+ *
+ * A callback without val_id is unverified and audit-only.
+ * A callback with val_id is checked directly with SSLCommerz.
+ */
+sslCommerzWebhookRouter.post(
+  "/fail",
+  webhookRateLimit,
+  async (req, res, next) => {
+    try {
+      let bookingId: ObjectId | undefined;
+      let status: "returned" | "failed" | "review" =
+        "returned";
+
+      if (
+        typeof req.body?.val_id === "string" &&
+        req.body.val_id.trim()
+      ) {
+        const result = await processSSLCommerzNotification(
+          req.body,
+          "fail",
+        );
+
+        bookingId = result.bookingId;
+        status = getRedirectStatus(result.outcome);
+      } else {
+        bookingId = await recordUnverifiedNotification(
+          req,
+          "fail",
+        );
+      }
+
+      res.redirect(
+        303,
+        bookingRedirectUrl(bookingId, status),
+      );
+    } catch (error) {
+      next(error);
     }
-    sendSuccess(res, { received: true });
-  } catch (error) {
-    next(error);
-  }
-});
+  },
+);
+
+/**
+ * Browser-facing cancel callback.
+ *
+ * A callback without val_id is not proof of cancellation.
+ */
+sslCommerzWebhookRouter.post(
+  "/cancel",
+  webhookRateLimit,
+  async (req, res, next) => {
+    try {
+      let bookingId: ObjectId | undefined;
+      let status: "returned" | "failed" | "review" =
+        "returned";
+
+      if (
+        typeof req.body?.val_id === "string" &&
+        req.body.val_id.trim()
+      ) {
+        const result = await processSSLCommerzNotification(
+          req.body,
+          "cancel",
+        );
+
+        bookingId = result.bookingId;
+        status = getRedirectStatus(result.outcome);
+      } else {
+        bookingId = await recordUnverifiedNotification(
+          req,
+          "cancel",
+        );
+      }
+
+      res.redirect(
+        303,
+        bookingRedirectUrl(bookingId, status),
+      );
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * Server-to-server SSLCommerz IPN.
+ *
+ * Only a provider-validated response can change payment state.
+ */
+sslCommerzWebhookRouter.post(
+  "/ipn",
+  webhookRateLimit,
+  async (req, res, next) => {
+    try {
+      if (
+        typeof req.body?.val_id === "string" &&
+        req.body.val_id.trim()
+      ) {
+        await processSSLCommerzNotification(
+          req.body,
+          "ipn",
+        );
+      } else {
+        await recordUnverifiedNotification(
+          req,
+          "ipn",
+        );
+      }
+
+      sendSuccess(res, {
+        received: true,
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);

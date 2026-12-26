@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Router, type Request } from "express";
-import { Decimal128, Int32, ObjectId } from "mongodb";
+import { Int32 } from "mongodb";
 import type { MongoFilter } from "../../data/mongo-types.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
@@ -18,7 +18,6 @@ import {
   parseIsoDate,
   parseObjectIdParam,
   parsePaginationQuery,
-  parsePositiveInteger,
   parseString,
   throwIfInvalid,
 } from "../shared/validation.js";
@@ -38,12 +37,19 @@ import {
   updateConfirmedBookingEventProgressByIdForManager,
 } from "./booking.repository.js";
 import {
+  calculateBookingTotal,
+  getNextEventProgress,
+  isBookingCancellable,
+  isBookingDecidable,
+  parseBookingCreationInput,
+  resolveBookingDecision,
+} from "./booking-rules.js";
+import {
   BOOKING_STATUSES,
   BOOKING_PAYMENT_OUTCOMES,
   EVENT_PROGRESS_VALUES,
   type BookingDocument,
   type BookingStatus,
-  type EventProgress,
 } from "./booking.types.js";
 import type { ApiErrorDetail } from "../../types/api.js";
 
@@ -51,14 +57,6 @@ export const bookingsRouter = Router();
 export const customerBookingsRouter = Router();
 export const managerBookingsRouter = Router();
 export const adminBookingsRouter = Router();
-
-const PROGRESS_TRANSITIONS: Readonly<
-  Record<"Not Started" | "Preparation" | "In Progress", Extract<EventProgress, "Preparation" | "In Progress" | "Completed">>
-> = {
-  "Not Started": "Preparation",
-  Preparation: "In Progress",
-  "In Progress": "Completed",
-};
 
 function generateBookingReference(): string {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -154,38 +152,10 @@ bookingsRouter.post(
   requireRole("Customer"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(
-        req.body,
-        [
-          "packageId",
-          "eventType",
-          "eventDate",
-          "eventLocation",
-          "guestCount",
-          "specialRequirements",
-        ],
-        details,
-      );
-
-      if (typeof body.packageId !== "string" || !/^[a-fA-F0-9]{24}$/.test(body.packageId)) {
-        details.push({ field: "packageId", message: "Must be a 24-character hexadecimal identifier." });
-      }
-      const eventType = parseString(body.eventType, "eventType", { required: true, maxLength: 160 }, details);
-      const eventDate = parseIsoDate(body.eventDate, "eventDate", { required: true }, details);
-      const eventLocation = parseString(body.eventLocation, "eventLocation", { required: true, maxLength: 300 }, details);
-      const guestCount = parsePositiveInteger(body.guestCount, "guestCount", { required: true, max: 100_000 }, details);
-      const specialRequirements = parseString(
-        body.specialRequirements,
-        "specialRequirements",
-        { maxLength: 2000 },
-        details,
-      );
-
-      throwIfInvalid(details);
-
+      const input = parseBookingCreationInput(req.body);
       const customerId = getTrustedUserId(req);
-      const packageId = new ObjectId(body.packageId as string);
+      const { packageId, eventType, eventDate, eventLocation, guestCount, specialRequirements } =
+        input;
       const [pkg, customer] = await Promise.all([
         findPackageById(packageId),
         findUserById(customerId),
@@ -197,7 +167,7 @@ bookingsRouter.post(
       if (!customer) {
         throw new ApiError(401, "UNAUTHORIZED", "The authenticated profile does not exist.");
       }
-      if (guestCount! < Number(pkg.minimumGuestCount)) {
+      if (guestCount < Number(pkg.minimumGuestCount)) {
         throw new ApiError(422, "VALIDATION_ERROR", "Guest count is below the package minimum.", [
           {
             field: "guestCount",
@@ -211,8 +181,7 @@ bookingsRouter.post(
         findUserById(pkg.managerId),
       ]);
 
-      const pricePerPerson = Number(pkg.pricePerPerson.toString());
-      const totalAmount = Decimal128.fromString((pricePerPerson * guestCount!).toFixed(2));
+      const totalAmount = calculateBookingTotal(pkg.pricePerPerson, guestCount);
       const now = new Date();
       const bookingReference = generateBookingReference();
 
@@ -223,15 +192,15 @@ bookingsRouter.post(
         packageId: pkg._id,
         pricingSnapshot: {
           pricePerPerson: pkg.pricePerPerson,
-          guestCount: new Int32(guestCount!),
+          guestCount: new Int32(guestCount),
           totalAmount,
           currency: "BDT",
           calculatedAt: now,
         },
         event: {
-          eventDate: eventDate!,
-          eventType: eventType!,
-          location: eventLocation!,
+          eventDate,
+          eventType,
+          location: eventLocation,
           ...(specialRequirements !== undefined ? { specialRequirements } : {}),
         },
         bookingStatus: "Pending",
@@ -498,6 +467,10 @@ bookingsRouter.post(
   requireRole("Customer"),
   async (req, res, next) => {
     try {
+      const details: ApiErrorDetail[] = [];
+      assertAllowedBodyKeys(req.body, [], details);
+      throwIfInvalid(details);
+
       const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
       const customerId = getTrustedUserId(req);
       const now = new Date();
@@ -506,7 +479,7 @@ bookingsRouter.post(
       if (!existing) {
         throw new ApiError(404, "NOT_FOUND", "Booking not found.");
       }
-      if (existing.bookingStatus !== "Pending") {
+      if (!isBookingCancellable(existing.bookingStatus)) {
         throw new ApiError(409, "CONFLICT", "Only Pending bookings can be cancelled in the MVP.");
       }
 
@@ -546,7 +519,12 @@ bookingsRouter.post(
     try {
       const details: ApiErrorDetail[] = [];
       const body = assertAllowedBodyKeys(req.body, ["decision"], details);
-      const decision = parseEnumValue(body.decision, "decision", ["Accept", "Reject"], details);
+      const decision = parseEnumValue(
+        body.decision,
+        "decision",
+        ["Accept", "Reject"] as const,
+        details,
+      );
       throwIfInvalid(details);
 
       const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
@@ -557,29 +535,31 @@ bookingsRouter.post(
       if (!existing) {
         throw new ApiError(404, "NOT_FOUND", "Booking not found.");
       }
-      if (existing.bookingStatus !== "Pending") {
+      if (!isBookingDecidable(existing.bookingStatus)) {
         throw new ApiError(409, "CONFLICT", "Only Pending bookings can be accepted or rejected.");
       }
 
+      const resolvedDecision = resolveBookingDecision(decision!);
       const historyEntry = {
         from: existing.bookingStatus as BookingStatus,
         changedAt: now,
         changedBy: managerId,
       };
-      const updated =
-        decision === "Accept"
-          ? await decidePendingBookingByIdForManager(bookingId, managerId, {
-              bookingStatus: "Confirmed",
-              eventProgress: "Not Started",
+      const updated = await decidePendingBookingByIdForManager(
+        bookingId,
+        managerId,
+        resolvedDecision.bookingStatus === "Confirmed"
+          ? {
+              ...resolvedDecision,
               updatedAt: now,
-              bookingStatusHistoryEntry: { ...historyEntry, to: "Confirmed" },
-            })
-          : await decidePendingBookingByIdForManager(bookingId, managerId, {
-              bookingStatus: "Rejected",
-              eventProgress: "Not Applicable",
+              bookingStatusHistoryEntry: { ...historyEntry, to: resolvedDecision.bookingStatus },
+            }
+          : {
+              ...resolvedDecision,
               updatedAt: now,
-              bookingStatusHistoryEntry: { ...historyEntry, to: "Rejected" },
-            });
+              bookingStatusHistoryEntry: { ...historyEntry, to: resolvedDecision.bookingStatus },
+            },
+      );
 
       if (!updated) {
         throw new ApiError(409, "CONFLICT", "Booking status changed; please refresh and retry.");
@@ -634,8 +614,7 @@ bookingsRouter.patch(
         throw new ApiError(409, "CONFLICT", "Event progress can only be updated for a Confirmed booking.");
       }
 
-      const expected = existing.eventProgress as keyof typeof PROGRESS_TRANSITIONS;
-      const nextProgress = PROGRESS_TRANSITIONS[expected];
+      const nextProgress = getNextEventProgress(existing.eventProgress);
       if (!nextProgress || requestedProgress !== nextProgress) {
         throw new ApiError(
           409,
@@ -648,7 +627,7 @@ bookingsRouter.patch(
       const updated = await updateConfirmedBookingEventProgressByIdForManager(
         bookingId,
         managerId,
-        expected,
+        existing.eventProgress as "Not Started" | "Preparation" | "In Progress",
         {
           eventProgress: nextProgress,
           updatedAt: now,

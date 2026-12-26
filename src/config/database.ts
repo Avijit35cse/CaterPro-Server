@@ -27,7 +27,9 @@ export async function connectToDatabase(): Promise<MongoClient> {
 
       return connectedClient;
     },
-    async () => {
+    async (connectionError: unknown) => {
+      console.error("MongoDB diagnostic:", connectionError instanceof Error ? `${connectionError.name}: ${connectionError.message}` : "Unknown error");
+
       if (clientPromise === connectionPromise) {
         client = null;
         clientPromise = null;

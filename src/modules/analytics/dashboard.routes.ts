@@ -61,10 +61,11 @@ managerDashboardRouter.get(
       const managerId = getTrustedUserId(req);
       const bookingMatch = { managerId };
       const paymentMatch = { managerId };
-      const [pipelines, totalPackages, totalBookingRequests] = await Promise.all([
+      const [pipelines, totalPackages, totalBookingRequests, recentBookings] = await Promise.all([
         buildPipelinesResult({ bookingMatch, paymentMatch }),
         countPackages({ managerId }),
         countBookings(bookingMatch),
+        listBookings({ filter: bookingMatch, pagination: { skip: 0, limit: 5 } }),
       ]);
 
       const countFor = (key: string): number =>
@@ -79,6 +80,7 @@ managerDashboardRouter.get(
         completedEvents,
         revenueReceived: pipelines.revenueReceived,
         completedBookingsAwaitingPayment: pipelines.awaitingPaymentCount,
+        recentBookings: recentBookings.map(toBookingDto),
         paymentSummary: {
           revenueReceived: pipelines.revenueReceived,
           successfulTransactions: pipelines.successfulTransactions,

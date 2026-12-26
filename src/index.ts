@@ -1,4 +1,4 @@
-﻿
+
 import type { Server } from "node:http";
 import {
   closeDatabaseConnection,
@@ -143,5 +143,5 @@ startServer().catch(async (error: unknown) => {
     return;
   }
 
-  console.error("CaterPro API startup failed.");
+  console.error("CaterPro API startup failed:", error);
 });

@@ -6,6 +6,7 @@ import {
   assertAllowedQueryKeys,
   parseDecimal,
   parseObjectIdParam,
+  parseOptionalObjectId,
   parsePaginationQuery,
   parsePositiveInteger,
   parseString,
@@ -57,13 +58,21 @@ function parseImageList(raw: unknown, field: string, details: ApiErrorDetail[]):
   return urls;
 }
 
-function parseMenuItems(raw: unknown, details: ApiErrorDetail[]): PackageMenuItemDocument[] | undefined {
+function parseMenuItems(
+  raw: unknown,
+  details: ApiErrorDetail[],
+  existingMenuItems?: readonly PackageMenuItemDocument[],
+): PackageMenuItemDocument[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length > 100) {
     details.push({ field: "menuItems", message: "Must be an array of at most 100 items." });
     return undefined;
   }
 
+  const existingMenuItemIds = existingMenuItems
+    ? new Set(existingMenuItems.map((item) => item.menuItemId.toHexString()))
+    : undefined;
+  const seenMenuItemIds = new Set<string>();
   const items: PackageMenuItemDocument[] = [];
   for (const [index, entry] of raw.entries()) {
     const prefix = `menuItems[${index}]`;
@@ -88,9 +97,38 @@ function parseMenuItems(raw: unknown, details: ApiErrorDetail[]): PackageMenuIte
     const description = parseString(item.description, `${prefix}.description`, { maxLength: 1000 }, details);
     const imageUrl = parseString(item.imageUrl, `${prefix}.imageUrl`, { maxLength: 1000 }, details);
 
+    const hasSuppliedMenuItemId = item.menuItemId !== undefined;
+    const suppliedMenuItemId = hasSuppliedMenuItemId
+      ? parseOptionalObjectId(item.menuItemId, `${prefix}.menuItemId`, details)
+      : undefined;
+    if (hasSuppliedMenuItemId && !suppliedMenuItemId) {
+      continue;
+    }
+    const menuItemId = suppliedMenuItemId ?? new ObjectId();
+    const menuItemIdHex = menuItemId.toHexString();
+    if (seenMenuItemIds.has(menuItemIdHex)) {
+      details.push({
+        field: `${prefix}.menuItemId`,
+        message: "Must be unique within the submitted menu items.",
+      });
+      continue;
+    }
+    seenMenuItemIds.add(menuItemIdHex);
+    if (
+      suppliedMenuItemId &&
+      existingMenuItemIds &&
+      !existingMenuItemIds.has(menuItemIdHex)
+    ) {
+      details.push({
+        field: `${prefix}.menuItemId`,
+        message: "Must reference an existing menu item on this package. Omit menuItemId to add a new item.",
+      });
+      continue;
+    }
+
     if (name && foodCategory) {
       items.push({
-        menuItemId: new ObjectId(),
+        menuItemId,
         name,
         foodCategory,
         ...(description !== undefined ? { description } : {}),
@@ -104,7 +142,11 @@ function parseMenuItems(raw: unknown, details: ApiErrorDetail[]): PackageMenuIte
 /** Rejects privileged fields and validates package payload for create or partial update. */
 export function parsePackageFields(
   body: unknown,
-  options: { readonly partial: boolean; readonly allowFeatured: boolean },
+  options: {
+    readonly partial: boolean;
+    readonly allowFeatured: boolean;
+    readonly existingMenuItems?: readonly PackageMenuItemDocument[];
+  },
 ): ValidatedPackageFields {
   const allowed = options.allowFeatured
     ? [...PACKAGE_BODY_FIELDS]
@@ -151,7 +193,7 @@ export function parsePackageFields(
     { required: require("minimumGuestCount"), max: 100_000 },
     details,
   );
-  const menuItems = parseMenuItems(raw.menuItems, details);
+  const menuItems = parseMenuItems(raw.menuItems, details, options.existingMenuItems);
   if (require("menuItems") && !menuItems) {
     details.push({ field: "menuItems", message: "This field is required." });
   }
@@ -209,6 +251,16 @@ export function buildPackageQueryFilter(
     input.managerId !== undefined ? parseObjectIdParam(input.managerId, "managerId") : undefined;
   const minPrice = parseDecimal(input.minPrice, "minPrice", { allowZero: true }, details);
   const maxPrice = parseDecimal(input.maxPrice, "maxPrice", { allowZero: true }, details);
+  if (
+    minPrice !== undefined &&
+    maxPrice !== undefined &&
+    Number(minPrice.toString()) > Number(maxPrice.toString())
+  ) {
+    details.push({
+      field: "maxPrice",
+      message: "Must be greater than or equal to minPrice.",
+    });
+  }
   throwIfInvalid(details);
 
   const conditions: MongoFilter<PackageDocument>[] = [];

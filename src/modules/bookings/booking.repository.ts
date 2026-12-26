@@ -16,6 +16,10 @@ import type {
   EventProgressHistoryEntryDocument,
   StoredBookingDocument,
 } from "./booking.types.js";
+import {
+  buildConfirmedEventProgressFilter,
+  buildPendingDecisionFilter,
+} from "./booking-rules.js";
 
 export interface BookingRepoDeps {
   readonly session?: ClientSession;
@@ -202,7 +206,7 @@ export async function decidePendingBookingByIdForManager(
   };
 
   return collection.findOneAndUpdate(
-    { _id: bookingId, managerId, bookingStatus: "Pending" },
+    buildPendingDecisionFilter(bookingId, managerId),
     updateDocument,
     {
       ...withSession(deps),
@@ -233,12 +237,7 @@ export async function updateConfirmedBookingEventProgressByIdForManager(
   };
 
   return collection.findOneAndUpdate(
-    {
-      _id: bookingId,
-      managerId,
-      bookingStatus: "Confirmed",
-      eventProgress: expectedEventProgress,
-    },
+    buildConfirmedEventProgressFilter(bookingId, managerId, expectedEventProgress),
     updateDocument,
     {
       ...withSession(deps),

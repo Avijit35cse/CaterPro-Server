@@ -147,7 +147,7 @@ export async function aggregatePopularPackages(
   }));
 }
 
-const VERIFIED_PAID_MATCH = {
+export const VERIFIED_PAID_MATCH = {
   attemptStatus: "Paid",
   "verification.verifiedByBackend": true,
 } as const;

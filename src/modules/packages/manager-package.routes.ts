@@ -119,7 +119,15 @@ managerPackagesRouter.patch(
     try {
       const packageId = parseObjectIdParam(req.params.packageId, "packageId");
       const managerId = getTrustedUserId(req);
-      const fields = parsePackageFields(req.body, { partial: true, allowFeatured: false });
+      const existingPackage = await findPackageByIdForManager(packageId, managerId);
+      if (!existingPackage) {
+        throw new ApiError(404, "NOT_FOUND", "Package not found.");
+      }
+      const fields = parsePackageFields(req.body, {
+        partial: true,
+        allowFeatured: false,
+        existingMenuItems: existingPackage.menuItems,
+      });
       if (Object.keys(fields).length === 0) {
         throw new ApiError(422, "VALIDATION_ERROR", "At least one permitted field is required.");
       }
