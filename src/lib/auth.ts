@@ -19,7 +19,9 @@ function createAuth(database: Db, mongoClient: MongoClient) {
 
   return betterAuth({
     appName: "CaterPro",
-    baseURL: environment.betterAuthUrl,
+    // Browser auth requests reach the Server through the Client origin's
+    // same-origin /api proxy, so generated callbacks must use that origin.
+    baseURL: environment.clientUrl,
     secret: environment.betterAuthSecret,
     trustedOrigins: [environment.clientUrl],
 
@@ -72,7 +74,15 @@ function createAuth(database: Db, mongoClient: MongoClient) {
       },
     },
 
-    plugins: [jwt()],
+    plugins: [
+      jwt({
+        jwt: {
+          // Keep JWT verification and direct JWKS access on the Server origin.
+          issuer: environment.betterAuthUrl,
+          audience: environment.betterAuthUrl,
+        },
+      }),
+    ],
   });
 }
 
