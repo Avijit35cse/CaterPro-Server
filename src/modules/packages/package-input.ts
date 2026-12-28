@@ -44,15 +44,61 @@ const PACKAGE_BODY_FIELDS = [
   "isFeatured",
 ] as const;
 
+function hasAsciiControlCharacters(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseHttpUrl(
+  raw: unknown,
+  field: string,
+  options: { readonly required?: boolean; readonly maxLength?: number },
+  details: ApiErrorDetail[],
+): string | undefined {
+  const normalizedRaw = typeof raw === "string" ? raw.trim() : raw;
+  const value = parseString(normalizedRaw, field, options, details);
+  if (value === undefined) return undefined;
+
+  if (
+    hasAsciiControlCharacters(value) ||
+    !/^https?:\/\//i.test(value)
+  ) {
+    details.push({ field, message: "Must be a valid HTTP or HTTPS URL." });
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(value);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      !parsed.hostname
+    ) {
+      throw new Error("Unsupported URL.");
+    }
+    return parsed.href;
+  } catch {
+    details.push({ field, message: "Must be a valid HTTP or HTTPS URL." });
+    return undefined;
+  }
+}
+
 function parseImageList(raw: unknown, field: string, details: ApiErrorDetail[]): string[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.length > 12) {
-    details.push({ field, message: "Must be an array of at most 12 image URLs." });
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 12) {
+    details.push({ field, message: "Must be an array of 1 to 12 image URLs." });
     return undefined;
   }
   const urls: string[] = [];
   for (const [index, item] of raw.entries()) {
-    const value = parseString(item, `${field}[${index}]`, { maxLength: 1000 }, details);
+    const value = parseHttpUrl(
+      item,
+      `${field}[${index}]`,
+      { required: true, maxLength: 1000 },
+      details,
+    );
     if (value) urls.push(value);
   }
   return urls;
@@ -64,13 +110,13 @@ function parseMenuItems(
   existingMenuItems?: readonly PackageMenuItemDocument[],
 ): PackageMenuItemDocument[] | undefined {
   if (raw === undefined) return undefined;
-  if (!Array.isArray(raw) || raw.length > 100) {
-    details.push({ field: "menuItems", message: "Must be an array of at most 100 items." });
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) {
+    details.push({ field: "menuItems", message: "Must be an array of 1 to 100 items." });
     return undefined;
   }
 
-  const existingMenuItemIds = existingMenuItems
-    ? new Set(existingMenuItems.map((item) => item.menuItemId.toHexString()))
+  const existingMenuItemById = existingMenuItems
+    ? new Map(existingMenuItems.map((item) => [item.menuItemId.toHexString(), item]))
     : undefined;
   const seenMenuItemIds = new Set<string>();
   const items: PackageMenuItemDocument[] = [];
@@ -81,7 +127,7 @@ function parseMenuItems(
       continue;
     }
     const item = entry as Record<string, unknown>;
-    const allowed = new Set(["name", "description", "foodCategory", "imageUrl", "menuItemId"]);
+    const allowed = new Set(["name", "description", "foodCategory", "imageUrl", "price", "menuItemId"]);
     for (const key of Object.keys(item)) {
       if (!allowed.has(key)) {
         details.push({ field: `${prefix}.${key}`, message: "Unknown menu item field." });
@@ -94,8 +140,18 @@ function parseMenuItems(
       { required: true, maxLength: 120 },
       details,
     );
-    const description = parseString(item.description, `${prefix}.description`, { maxLength: 1000 }, details);
-    const imageUrl = parseString(item.imageUrl, `${prefix}.imageUrl`, { maxLength: 1000 }, details);
+    const description = parseString(
+      item.description,
+      `${prefix}.description`,
+      { required: true, maxLength: 1000 },
+      details,
+    );
+    const imageUrl = parseHttpUrl(
+      item.imageUrl,
+      `${prefix}.imageUrl`,
+      { maxLength: 1000 },
+      details,
+    );
 
     const hasSuppliedMenuItemId = item.menuItemId !== undefined;
     const suppliedMenuItemId = hasSuppliedMenuItemId
@@ -116,8 +172,8 @@ function parseMenuItems(
     seenMenuItemIds.add(menuItemIdHex);
     if (
       suppliedMenuItemId &&
-      existingMenuItemIds &&
-      !existingMenuItemIds.has(menuItemIdHex)
+      existingMenuItemById &&
+      !existingMenuItemById.has(menuItemIdHex)
     ) {
       details.push({
         field: `${prefix}.menuItemId`,
@@ -126,13 +182,26 @@ function parseMenuItems(
       continue;
     }
 
-    if (name && foodCategory) {
+    const existingItem = suppliedMenuItemId
+      ? existingMenuItemById?.get(menuItemIdHex)
+      : undefined;
+    let price = existingItem?.price;
+    if (item.price !== undefined) {
+      if (typeof item.price === "string" && item.price.trim() === "") {
+        price = undefined;
+      } else {
+        price = parseDecimal(item.price, `${prefix}.price`, {}, details);
+      }
+    }
+
+    if (name && foodCategory && description) {
       items.push({
         menuItemId,
         name,
+        description,
         foodCategory,
-        ...(description !== undefined ? { description } : {}),
         ...(imageUrl !== undefined ? { imageUrl } : {}),
+        ...(price !== undefined ? { price } : {}),
       });
     }
   }
@@ -177,7 +246,7 @@ export function parsePackageFields(
     details,
   );
   const images = parseImageList(raw.images, "images", details);
-  if (require("images") && !images) {
+  if (require("images") && raw.images === undefined) {
     details.push({ field: "images", message: "This field is required." });
   }
 
@@ -194,15 +263,26 @@ export function parsePackageFields(
     details,
   );
   const menuItems = parseMenuItems(raw.menuItems, details, options.existingMenuItems);
-  if (require("menuItems") && !menuItems) {
+  if (require("menuItems") && raw.menuItems === undefined) {
     details.push({ field: "menuItems", message: "This field is required." });
   }
-  const additionalInformation = parseString(
-    raw.additionalInformation,
-    "additionalInformation",
-    { maxLength: 5000 },
-    details,
-  );
+  let additionalInformation: string | undefined;
+  if (raw.additionalInformation !== undefined) {
+    if (
+      options.partial &&
+      typeof raw.additionalInformation === "string" &&
+      raw.additionalInformation.trim() === ""
+    ) {
+      additionalInformation = "";
+    } else {
+      additionalInformation = parseString(
+        raw.additionalInformation,
+        "additionalInformation",
+        { maxLength: 5000 },
+        details,
+      );
+    }
+  }
   let isFeatured: boolean | undefined;
   if (options.allowFeatured && raw.isFeatured !== undefined) {
     if (typeof raw.isFeatured !== "boolean") {
