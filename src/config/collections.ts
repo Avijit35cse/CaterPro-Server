@@ -4,6 +4,7 @@ export const COLLECTIONS = {
   categories: "categories",
   packages: "packages",
   bookings: "bookings",
+  bookingIssues: "bookingIssues",
   paymentAttempts: "paymentAttempts",
   reviews: "reviews",
   notifications: "notifications",

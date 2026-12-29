@@ -52,6 +52,13 @@ import type {
   ManagerAccessRequestReviewDto,
 } from "../users/manager-access-request.types.js";
 import type { StoredReviewDocument, ReviewDto, ReviewRating } from "../reviews/review.types.js";
+import type {
+  StoredBookingIssueDocument,
+  BookingIssueDto,
+  BookingIssueBookingSummaryDto,
+  BookingIssueAdminNoteDto,
+  BookingIssueCreatedDto,
+} from "../booking-issues/booking-issue.types.js";
 
 export function moneyToString(value: Decimal128): PendingSerializedMoney {
   return value.toString();
@@ -241,6 +248,54 @@ export function toBookingDto(booking: StoredBookingDocument): BookingDto {
     ...(eventProgressHistory ? { eventProgressHistory } : {}),
     createdAt: isoDate(booking.createdAt),
     updatedAt: isoDate(booking.updatedAt),
+  };
+}
+
+export function toBookingIssueCreatedDto(
+  issue: StoredBookingIssueDocument,
+): BookingIssueCreatedDto {
+  return {
+    id: hex(issue._id),
+    bookingId: hex(issue.bookingId),
+    description: issue.description,
+    createdAt: isoDate(issue.createdAt),
+  };
+}
+
+export function toBookingIssueDto(
+  issue: StoredBookingIssueDocument,
+  booking?: StoredBookingDocument,
+): BookingIssueDto {
+  const adminNotes: readonly BookingIssueAdminNoteDto[] = (issue.adminNotes ?? []).map((entry) => ({
+    note: entry.note,
+    recordedBy: hex(entry.recordedBy),
+    recordedAt: isoDate(entry.recordedAt),
+  }));
+
+  const bookingSummary: BookingIssueBookingSummaryDto | undefined = booking
+    ? {
+        id: hex(booking._id),
+        bookingReference: booking.bookingReference,
+        ...(booking.customerSnapshot?.name !== undefined
+          ? { customerName: booking.customerSnapshot.name }
+          : {}),
+        packageName: booking.packageSnapshot.packageName,
+        eventDate: isoDate(booking.event.eventDate),
+        bookingStatus: booking.bookingStatus,
+        eventProgress: booking.eventProgress,
+        bookingPaymentOutcome: booking.bookingPaymentOutcome,
+      }
+    : undefined;
+
+  return {
+    id: hex(issue._id),
+    bookingId: hex(issue.bookingId),
+    customerId: hex(issue.customerId),
+    description: issue.description,
+    adminNotes,
+    ...(bookingSummary ? { booking: bookingSummary } : {}),
+    createdAt: isoDate(issue.createdAt),
+    updatedAt: isoDate(issue.updatedAt),
   };
 }
 

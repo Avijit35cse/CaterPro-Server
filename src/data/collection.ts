@@ -3,7 +3,7 @@ import { getDatabase } from "../config/database.js";
 import type { MongoCollection, MongoDocumentSchema } from "./mongo-types.js";
 
 /**
- * Returns a typed handle to one of the eight approved CaterPro collections.
+ * Returns a typed handle to one of the approved CaterPro collections.
  *
  * This accessor reuses the shared connection lifecycle in `config/database.ts`;
  * it does not connect, close, or create another MongoDB connection. Domain

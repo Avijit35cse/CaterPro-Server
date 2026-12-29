@@ -82,9 +82,9 @@ All application endpoints are mounted under `/api/v1`; Better Auth is mounted at
 | **Public catalog** `/api/v1/categories`, `/api/v1/packages` | Public categories and packages; package list supports backend search, category/price filters, price sorting, pagination; featured packages and package detail endpoints. |
 | **Customer self-service** `/api/v1/customers/me/*` | Customer dashboard metrics, profile get/update, own booking list, own payment-attempt list. |
 | **Manager self-service** `/api/v1/managers/me/*` | Manager dashboard metrics, profile/business profile get/update, own package CRUD (embedded menu items), own booking list, own payment-attempt list. |
-| **Bookings** `/api/v1/bookings` | Create booking requests; role-scoped booking list/detail; Customer pending-booking cancellation; Manager accept/reject decision; Manager event-progress transitions; booking-scoped payment attempts and reviews. |
+| **Bookings** `/api/v1/bookings` | Create booking requests; role-scoped booking list/detail; Customer pending-booking cancellation and own-booking issue reporting; Manager accept/reject decision; Manager event-progress transitions; booking-scoped payment attempts and reviews. |
 | **Payments** `/api/v1/payment-attempts`, `/api/v1/bookings/:bookingId/payment-attempts`, `/api/v1/webhooks/sslcommerz/*` | Payment attempt initiation (Customer), attempt detail, verification, role-scoped attempt lists for Customer/Manager/Admin, SSLCommerz success/fail/cancel/IPN webhook handling. |
-| **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
+| **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, reported booking-issue list/detail filtering and append-only internal handling notes, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
 | **Notifications** `/api/v1/notifications` | Customer-scoped in-app notification list and mark-as-read (own notifications only). |
 | **Manager access requests** `/api/v1/manager-access-requests` | Customer requests for Catering Manager access (status-only/empty request body; no self-approval). |
 | **Reviews** `/api/v1/bookings/:bookingId/reviews` | Customer review submission for own completed booking (one per booking, payment not required). |
@@ -243,13 +243,20 @@ See the environment-variable table above for each variable's purpose and require
 - Managers can update availability only for their own packages; Admins inspect availability and control visibility.
 - Hidden packages are excluded from public package listings, search, featured results, category-filtered package queries, direct public details, and new booking requests. Visible but Unavailable packages remain publicly discoverable and show an Unavailable state, but new booking requests are rejected. Existing bookings, booking snapshots, and pricing remain unchanged.
 
+## Reported booking issues
+
+- A Customer can submit a free-text issue report only for their own booking via `POST /api/v1/bookings/:bookingId/issues`. The issue is stored separately in `bookingIssues`; no issue categories, fraud scores, status values, automatic detection, or automatic booking/payment/account actions are introduced.
+- Admins can list reports via `GET /api/v1/admin/booking-issues` (optional `bookingId`, `page`, `limit`) and inspect the linked booking through existing Admin booking detail APIs. Admins can append internal handling notes via `POST /api/v1/admin/booking-issues/:issueId/notes`.
+- Reporting and notes never mutate booking status, event progress, payment attempts/outcome, pricing snapshots, users, packages, or existing booking history. Multiple reports for the same booking are stored separately because no duplicate-suppression rule is confirmed.
+- Customer responses expose only the submitted report receipt; internal Admin notes are returned only through Admin-only endpoints. Cancellation/rejection exceptions, refunds/reversals, account penalties, resolution statuses, and escalation workflows remain pending approval.
+
 ## Pending business-rule features and operational notes
 
 ### Pending business-rule items (not implemented as confirmed policy — do not assume)
 
 - **Automatic refunds and refund workflows:** not implemented. No automatic refunds, no refund initiation/approval/processing endpoint.
 - **Payment reconciliation/expiry workflows:** late/second captured payment reconciliation, Admin manual-review case workflows, and payment-attempt expiry enforcement are not wired into production payment processing. Do not infer them from helper functions or unit tests; approved rules are required before implementation.
-- **Reported booking issues / inappropriate or fraudulent booking handling:** report fields, categories, statuses, permissions, and resolution workflow are pending; Admin views are read-only.
+- **Booking-issue resolution actions:** issue categories, statuses, scoring, automated detection/action, resolution rules, booking cancellation/rejection exceptions, refunds/reversals, and account penalties remain pending; the implemented workflow is limited to own-booking reporting, Admin review, and append-only internal notes.
 - **Quotations and price negotiation:** not supported; the model is fixed-price packages with full payment after service completion.
 - **Public testimonials:** review publication/moderation rules are pending; reviews are not automatically public testimonials.
 - **Manager deactivation/role-change policy details:** explicit `managerActive === false` currently denies authenticated access for Catering Managers; broader session/display/audit effects remain subject to pending business-rule confirmation.

@@ -11,6 +11,10 @@ import {
   managerBookingsRouter,
   adminBookingsRouter,
 } from "../modules/bookings/booking.routes.js";
+import {
+  adminBookingIssuesRouter,
+  bookingIssuesRouter,
+} from "../modules/booking-issues/booking-issue.routes.js";
 import { adminCategoriesRouter, adminPackagesRouter } from "../modules/packages/admin-catalog.routes.js";
 import { categoryRouter, packageRouter } from "../modules/packages/catalog.routes.js";
 import { managerPackagesRouter } from "../modules/packages/manager-package.routes.js";
@@ -44,6 +48,7 @@ v1Router.use(
   "/bookings",
   bookingPaymentAttemptsRouter,
   bookingReviewsRouter,
+  bookingIssuesRouter,
   bookingsRouter,
 );
 v1Router.use("/payment-attempts", paymentAttemptsRouter);
@@ -69,6 +74,7 @@ v1Router.use(
   "/admin",
   adminDashboardRouter,
   adminBookingsRouter,
+  adminBookingIssuesRouter,
   adminPaymentAttemptsRouter,
   adminCategoriesRouter,
   adminPackagesRouter,

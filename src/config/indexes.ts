@@ -119,6 +119,18 @@ export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
     options: {},
   },
   {
+    collection: COLLECTIONS.bookingIssues,
+    name: "bookingIssues_bookingId_createdAt",
+    key: { bookingId: 1, createdAt: -1 },
+    options: {},
+  },
+  {
+    collection: COLLECTIONS.bookingIssues,
+    name: "bookingIssues_createdAt__id",
+    key: { createdAt: -1, _id: -1 },
+    options: {},
+  },
+  {
     collection: COLLECTIONS.paymentAttempts,
     name: "paymentAttempts_internalTransactionId_unique",
     key: { internalTransactionId: 1 },
