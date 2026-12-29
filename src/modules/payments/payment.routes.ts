@@ -50,7 +50,11 @@ import {
   PAYMENT_ATTEMPT_STATUSES,
   type PaymentAttemptDocument,
 } from "./payment-attempt.types.js";
-import { isBookingEligibleForPayment } from "./payment-rules.js";
+import {
+  isBookingEligibleForPayment,
+  paymentProfileIssueMessage,
+  resolvePaymentProfileContact,
+} from "./payment-rules.js";
 import {
   processSSLCommerzNotification,
   refreshAttemptFromSSLCommerz,
@@ -232,13 +236,13 @@ async function initiateSSLCommerzCheckout(
   customerId: ObjectId,
 ): Promise<InitiationDescriptor> {
   const customer = await findUserById(customerId);
-  const contactNumber = customer?.profile?.contactNumber?.trim();
+  const paymentProfile = resolvePaymentProfileContact(customer);
 
-  if (!contactNumber || !customer?.email) {
+  if (!paymentProfile.ok) {
     throw new ApiError(
       409,
       "CONFLICT",
-      "Update your profile with a contact number and email before starting an SSLCommerz payment.",
+      paymentProfileIssueMessage(paymentProfile.issue),
     );
   }
 
@@ -249,10 +253,10 @@ async function initiateSSLCommerzCheckout(
       amount: amountBdt,
       currency: "BDT",
       customer: {
-        name: customer.name ?? "CaterPro Customer",
-        email: customer.email,
-        phone: contactNumber,
-        ...(customer.profile?.address
+        name: customer?.name ?? "CaterPro Customer",
+        email: paymentProfile.email,
+        phone: paymentProfile.contactNumber,
+        ...(customer?.profile?.address
           ? { address: customer.profile.address }
           : {}),
       },
@@ -421,12 +425,12 @@ bookingPaymentAttemptsRouter.post(
       }
 
       const customer = await findUserById(customerId);
-      const contactNumber = customer?.profile?.contactNumber?.trim();
-      if (!contactNumber || !customer?.email) {
+      const paymentProfile = resolvePaymentProfileContact(customer);
+      if (!paymentProfile.ok) {
         throw new ApiError(
           409,
           "CONFLICT",
-          "Update your profile with a contact number and email before starting an SSLCommerz payment.",
+          paymentProfileIssueMessage(paymentProfile.issue),
         );
       }
 

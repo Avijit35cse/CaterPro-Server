@@ -5,7 +5,10 @@ import { jwt } from "better-auth/plugins";
 import type { Db, MongoClient } from "mongodb";
 import { getDatabase, getMongoClient } from "../config/database.js";
 import { getEnvironment } from "../config/env.js";
-import { ensureCustomerProfileForAuthUser } from "../modules/users/user.repository.js";
+import {
+  ensureCustomerProfileForAuthUser,
+  syncApplicationProfileEmailForAuthUser,
+} from "../modules/users/user.repository.js";
 
 /**
  * Creates Better Auth using the application's shared MongoDB connection.
@@ -69,6 +72,14 @@ function createAuth(database: Db, mongoClient: MongoClient) {
               user.id,
               user.email,
               user.name,
+            );
+          },
+        },
+        update: {
+          after: async (user) => {
+            await syncApplicationProfileEmailForAuthUser(
+              user.id,
+              user.email,
             );
           },
         },

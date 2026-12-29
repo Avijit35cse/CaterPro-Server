@@ -5,6 +5,8 @@ import {
   isBookingEligibleForPayment,
   isPaymentAttemptExpired,
   paymentAttemptBelongsToBooking,
+  paymentProfileIssueMessage,
+  resolvePaymentProfileContact,
   selectReconciliationReason,
 } from "../src/modules/payments/payment-rules.js";
 
@@ -139,5 +141,43 @@ test("payment attempt ownership matches booking, customer, and manager", () => {
   assert.equal(
     paymentAttemptBelongsToBooking({ ...attempt, managerId: OTHER_ID }, matchingBooking),
     false,
+  );
+});
+
+test("payment profile validation reports missing contact number separately from missing email", () => {
+  const missingContact = resolvePaymentProfileContact({
+    email: "customer@example.com",
+    profile: {},
+  });
+  assert.deepEqual(missingContact, {
+    ok: false,
+    issue: "MissingContactNumber",
+  });
+  assert.match(paymentProfileIssueMessage("MissingContactNumber"), /contact number/i);
+
+  const missingEmail = resolvePaymentProfileContact({
+    email: "   ",
+    profile: { contactNumber: "01700000000" },
+  });
+  assert.deepEqual(missingEmail, { ok: false, issue: "MissingEmail" });
+  assert.match(paymentProfileIssueMessage("MissingEmail"), /email/i);
+
+  assert.notEqual(
+    paymentProfileIssueMessage("MissingContactNumber"),
+    paymentProfileIssueMessage("MissingEmail"),
+  );
+});
+
+test("payment profile validation accepts trimmed contact number and email", () => {
+  assert.deepEqual(
+    resolvePaymentProfileContact({
+      email: "  customer@example.com  ",
+      profile: { contactNumber: " 01700000000 " },
+    }),
+    {
+      ok: true,
+      contactNumber: "01700000000",
+      email: "customer@example.com",
+    },
   );
 });

@@ -36,6 +36,15 @@ export function getVerifiedSubject(payload: { readonly sub?: unknown }): string 
   return subject.length > 0 ? subject : null;
 }
 
+/** Extracts a non-empty email claim from an already verified JWT. */
+export function readVerifiedEmailClaim(payload: object): string | null {
+  const claims = payload as { readonly email?: unknown };
+  if (typeof claims.email !== "string") return null;
+
+  const email = claims.email.trim();
+  return email.length > 0 ? email : null;
+}
+
 /**
  * Extracts optional profile-recovery claims from an already verified JWT.
  * Both values must be non-empty strings before a missing application profile
@@ -45,14 +54,14 @@ export function readProfileRecoveryClaims(payload: object): {
   readonly email: string;
   readonly name: string;
 } | null {
-  const claims = payload as { readonly email?: unknown; readonly name?: unknown };
-  if (typeof claims.email !== "string" || typeof claims.name !== "string") {
+  const email = readVerifiedEmailClaim(payload);
+  const claims = payload as { readonly name?: unknown };
+  if (!email || typeof claims.name !== "string") {
     return null;
   }
 
-  const email = claims.email.trim();
   const name = claims.name.trim();
-  if (email.length === 0 || name.length === 0) return null;
+  if (name.length === 0) return null;
 
   return { email, name };
 }

@@ -1,6 +1,56 @@
 import type { StoredBookingDocument } from "../bookings/booking.types.js";
 import type { StoredPaymentAttemptDocument } from "./payment-attempt.types.js";
 
+export type PaymentProfileIssue = "MissingContactNumber" | "MissingEmail";
+
+export interface PaymentProfileContactSource {
+  readonly email?: string | null;
+  readonly profile?: {
+    readonly contactNumber?: string | null;
+  } | null;
+}
+
+export type PaymentProfileContactResolution =
+  | {
+      readonly ok: true;
+      readonly contactNumber: string;
+      readonly email: string;
+    }
+  | {
+      readonly ok: false;
+      readonly issue: PaymentProfileIssue;
+    };
+
+/**
+ * Validates the Customer contact fields required for SSLCommerz initiation.
+ * Returns a field-specific issue so callers do not show one ambiguous message
+ * for both missing contact number and missing email.
+ */
+export function resolvePaymentProfileContact(
+  customer: PaymentProfileContactSource | null | undefined,
+): PaymentProfileContactResolution {
+  const contactNumber = customer?.profile?.contactNumber?.trim();
+  if (!contactNumber) {
+    return { ok: false, issue: "MissingContactNumber" };
+  }
+
+  const email = customer?.email?.trim();
+  if (!email) {
+    return { ok: false, issue: "MissingEmail" };
+  }
+
+  return { ok: true, contactNumber, email };
+}
+
+export function paymentProfileIssueMessage(issue: PaymentProfileIssue): string {
+  switch (issue) {
+    case "MissingContactNumber":
+      return "Add a contact number to your profile before starting an SSLCommerz payment.";
+    case "MissingEmail":
+      return "Your account email is missing. Contact support to repair your account before starting an SSLCommerz payment.";
+  }
+}
+
 export type PaymentReconciliationReason =
   | "ExpiredAttemptPaymentCaptured"
   | "SecondPaymentCaptured";

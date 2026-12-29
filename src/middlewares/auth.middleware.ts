@@ -6,13 +6,18 @@ import {
   jwtVerify,
 } from "jose";
 import { getEnvironment } from "../config/env.js";
-import { ensureCustomerProfileForAuthUser, findUserByAuthUserId } from "../modules/users/user.repository.js";
+import {
+  ensureCustomerProfileForAuthUser,
+  findUserByAuthUserId,
+  recoverMissingApplicationProfileEmailForAuthUser,
+} from "../modules/users/user.repository.js";
 import { ApiError } from "../utils/api-error.js";
 import {
   getBearerToken,
   getVerifiedSubject,
   isInactiveManagerAccount,
   readProfileRecoveryClaims,
+  readVerifiedEmailClaim,
 } from "./auth-rules.js";
 
 const environment = getEnvironment();
@@ -100,6 +105,20 @@ export const requireAuth: RequestHandler = async (
         recovery.email,
         recovery.name,
       );
+    } else if (!applicationUser.email?.trim()) {
+      // Safely repair a legacy profile with missing email from a verified JWT
+      // claim. Conflicts with another profile leave the record unchanged.
+      const verifiedEmail = readVerifiedEmailClaim(payload);
+      if (verifiedEmail) {
+        const status = await recoverMissingApplicationProfileEmailForAuthUser(
+          authUserId,
+          verifiedEmail,
+        );
+        if (status === "updated") {
+          applicationUser =
+            (await findUserByAuthUserId(authUserId)) ?? applicationUser;
+        }
+      }
     }
 
     if (isInactiveManagerAccount(applicationUser)) {
