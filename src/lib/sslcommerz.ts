@@ -1,6 +1,9 @@
 
 import { getEnvironment } from "../config/env.js";
-import { UpstreamServiceError } from "../utils/api-error.js";
+import {
+  UpstreamServiceError,
+  type UpstreamServiceStage,
+} from "../utils/api-error.js";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_AMOUNT_IN_POISHA = 1_000n;
@@ -48,6 +51,33 @@ export interface SSLCommerzValidationResult {
 
 type ProviderResponse = Record<string, unknown>;
 
+function readErrorName(error: unknown): string | undefined {
+  return error instanceof Error ? error.name : undefined;
+}
+
+function readErrorCauseCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+
+  const candidate = error as Error & {
+    readonly code?: unknown;
+    readonly cause?: unknown;
+  };
+
+  if (typeof candidate.code === "string") return candidate.code;
+
+  const cause = candidate.cause;
+  if (typeof cause === "object" && cause !== null && "code" in cause) {
+    const causeCode = (cause as { readonly code?: unknown }).code;
+    return typeof causeCode === "string" ? causeCode : undefined;
+  }
+
+  return undefined;
+}
+
+function elapsedSince(startedAt: number): number {
+  return Math.max(0, Date.now() - startedAt);
+}
+
 function getProviderConfiguration() {
   const environment = getEnvironment();
   const storeId = environment.sslCommerzStoreId;
@@ -56,6 +86,7 @@ function getProviderConfiguration() {
   if (!storeId || !storePassword) {
     throw new UpstreamServiceError(
       "SSLCommerz payment configuration is unavailable.",
+      { code: "CONFIG_MISSING", stage: "sslcommerz.config" },
     );
   }
 
@@ -78,7 +109,10 @@ function requireText(value: string, field: string, maxLength: number): string {
   const normalized = value.trim();
 
   if (!normalized || normalized.length > maxLength) {
-    throw new UpstreamServiceError(`Invalid SSLCommerz ${field}.`);
+    throw new UpstreamServiceError(`Invalid SSLCommerz ${field}.`, {
+      code: "INVALID_INPUT",
+      stage: "sslcommerz.request_validation",
+    });
   }
 
   return normalized;
@@ -90,7 +124,10 @@ function validateCallbackUrl(value: string, field: string): string {
   try {
     parsed = new URL(value);
   } catch {
-    throw new UpstreamServiceError(`Invalid SSLCommerz ${field} URL.`);
+    throw new UpstreamServiceError(`Invalid SSLCommerz ${field} URL.`, {
+      code: "INVALID_INPUT",
+      stage: "sslcommerz.request_validation",
+    });
   }
 
   if (
@@ -98,7 +135,10 @@ function validateCallbackUrl(value: string, field: string): string {
     parsed.username ||
     parsed.password
   ) {
-    throw new UpstreamServiceError(`Invalid SSLCommerz ${field} URL.`);
+    throw new UpstreamServiceError(`Invalid SSLCommerz ${field} URL.`, {
+      code: "INVALID_INPUT",
+      stage: "sslcommerz.request_validation",
+    });
   }
 
   return parsed.toString();
@@ -136,7 +176,10 @@ function validateAmount(amount: string): string {
   const normalized = amount.trim();
 
   if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(normalized)) {
-    throw new UpstreamServiceError("Invalid BDT payment amount.");
+    throw new UpstreamServiceError("Invalid BDT payment amount.", {
+      code: "INVALID_INPUT",
+      stage: "sslcommerz.request_validation",
+    });
   }
 
  const [whole = "", fraction = ""] = normalized.split(".");
@@ -149,6 +192,10 @@ function validateAmount(amount: string): string {
   ) {
     throw new UpstreamServiceError(
       "Payment amount is outside the supported range.",
+      {
+        code: "INVALID_INPUT",
+        stage: "sslcommerz.request_validation",
+      },
     );
   }
 
@@ -157,10 +204,21 @@ function validateAmount(amount: string): string {
 
 async function readProviderResponse(
   response: Response,
+  startedAt: number,
+  stage: UpstreamServiceStage,
 ): Promise<ProviderResponse> {
+  const contentType = response.headers.get("content-type");
+
   if (!response.ok) {
     throw new UpstreamServiceError(
       "SSLCommerz returned an unsuccessful response.",
+      {
+        code: "HTTP_ERROR",
+        stage,
+        httpStatus: response.status,
+        contentType,
+        elapsedMs: elapsedSince(startedAt),
+      },
     );
   }
 
@@ -168,15 +226,30 @@ async function readProviderResponse(
 
   try {
     payload = await response.json();
-  } catch {
+  } catch (error) {
     throw new UpstreamServiceError(
       "SSLCommerz returned an invalid response.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage,
+        httpStatus: response.status,
+        contentType,
+        elapsedMs: elapsedSince(startedAt),
+        errorName: readErrorName(error),
+      },
     );
   }
 
   if (!isRecord(payload)) {
     throw new UpstreamServiceError(
       "SSLCommerz returned an invalid response.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage,
+        httpStatus: response.status,
+        contentType,
+        elapsedMs: elapsedSince(startedAt),
+      },
     );
   }
 
@@ -186,6 +259,7 @@ async function readProviderResponse(
 export async function createSSLCommerzSession(
   input: SSLCommerzSessionInput,
 ): Promise<SSLCommerzSessionResult> {
+  const startedAt = Date.now();
   const { storeId, storePassword, baseUrl } =
     getProviderConfiguration();
 
@@ -202,7 +276,10 @@ export async function createSSLCommerzSession(
   const productName = requireText(input.productName, "product name", 255);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
-    throw new UpstreamServiceError("Invalid customer email address.");
+    throw new UpstreamServiceError("Invalid customer email address.", {
+      code: "INVALID_INPUT",
+      stage: "sslcommerz.request_validation",
+    });
   }
 
   const parameters = new URLSearchParams();
@@ -247,6 +324,7 @@ export async function createSSLCommerzSession(
   parameters.set("format", "json");
 
   let response: Response;
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 
   try {
     response = await fetch(`${baseUrl}/gwprocess/v4/api.php`, {
@@ -255,19 +333,44 @@ export async function createSSLCommerzSession(
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: parameters.toString(),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: timeoutSignal,
     });
-  } catch {
+  } catch (error) {
+    const timedOut = timeoutSignal.aborted;
+
     throw new UpstreamServiceError(
       "Unable to connect to the payment provider.",
+      {
+        code: timedOut ? "TIMEOUT" : "NETWORK_ERROR",
+        stage: "sslcommerz.session_fetch",
+        errorName: readErrorName(error),
+        causeCode: readErrorCauseCode(error),
+        elapsedMs: elapsedSince(startedAt),
+        timedOut,
+      },
     );
   }
 
-  const payload = await readProviderResponse(response);
+  const payload = await readProviderResponse(
+    response,
+    startedAt,
+    "sslcommerz.session_response",
+  );
+  const responseDiagnostic = {
+    httpStatus: response.status,
+    contentType: response.headers.get("content-type"),
+    providerStatus: payload.status,
+    elapsedMs: elapsedSince(startedAt),
+  };
 
   if (payload.status !== "SUCCESS") {
     throw new UpstreamServiceError(
       "SSLCommerz could not create the payment session.",
+      {
+        code: "PROVIDER_REJECTED",
+        stage: "sslcommerz.provider_response",
+        ...responseDiagnostic,
+      },
     );
   }
 
@@ -282,6 +385,11 @@ export async function createSSLCommerzSession(
   ) {
     throw new UpstreamServiceError(
       "SSLCommerz returned an invalid checkout session.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage: "sslcommerz.session_validation",
+        ...responseDiagnostic,
+      },
     );
   }
 
@@ -292,6 +400,11 @@ export async function createSSLCommerzSession(
   } catch {
     throw new UpstreamServiceError(
       "SSLCommerz returned an invalid checkout URL.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage: "sslcommerz.session_validation",
+        ...responseDiagnostic,
+      },
     );
   }
 
@@ -307,6 +420,11 @@ export async function createSSLCommerzSession(
   ) {
     throw new UpstreamServiceError(
       "SSLCommerz returned an untrusted checkout URL.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage: "sslcommerz.session_validation",
+        ...responseDiagnostic,
+      },
     );
   }
 
@@ -319,6 +437,7 @@ export async function createSSLCommerzSession(
 export async function validateSSLCommerzTransaction(
   validationId: string,
 ): Promise<SSLCommerzValidationResult> {
+  const startedAt = Date.now();
   const { storeId, storePassword, baseUrl } =
     getProviderConfiguration();
 
@@ -332,26 +451,48 @@ export async function validateSSLCommerzTransaction(
   parameters.set("format", "json");
 
   let response: Response;
+  const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 
   try {
     response = await fetch(
       `${baseUrl}/validator/api/validationserverAPI.php?${parameters.toString()}`,
       {
         method: "GET",
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: timeoutSignal,
       },
     );
-  } catch {
+  } catch (error) {
+    const timedOut = timeoutSignal.aborted;
+
     throw new UpstreamServiceError(
       "Unable to validate the payment with SSLCommerz.",
+      {
+        code: timedOut ? "TIMEOUT" : "NETWORK_ERROR",
+        stage: "sslcommerz.validation_fetch",
+        errorName: readErrorName(error),
+        causeCode: readErrorCauseCode(error),
+        elapsedMs: elapsedSince(startedAt),
+        timedOut,
+      },
     );
   }
 
-  const payload = await readProviderResponse(response);
+  const payload = await readProviderResponse(
+    response,
+    startedAt,
+    "sslcommerz.validation_response",
+  );
 
   if (typeof payload.status !== "string") {
     throw new UpstreamServiceError(
       "SSLCommerz returned an invalid validation response.",
+      {
+        code: "INVALID_PROVIDER_RESPONSE",
+        stage: "sslcommerz.validation_response",
+        httpStatus: response.status,
+        contentType: response.headers.get("content-type"),
+        elapsedMs: elapsedSince(startedAt),
+      },
     );
   }
 

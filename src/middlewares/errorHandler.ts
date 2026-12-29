@@ -1,8 +1,12 @@
 import type { NextFunction, Request, Response } from "express";
 import { isDuplicateKeyError } from "../data/mongo-errors.js";
 import type { ApiErrorBody, ApiErrorCode, ApiErrorDetail } from "../types/api.js";
-import { ApiError } from "../utils/api-error.js";
-import { logRequestError } from "../utils/logger.js";
+import {
+  ApiError,
+  toSafeUpstreamDiagnosticMetadata,
+  UpstreamServiceError,
+} from "../utils/api-error.js";
+import { logRequestError, type RequestLogMetadata } from "../utils/logger.js";
 import { getRequestId } from "../utils/request.js";
 
 function isJsonParseError(error: unknown): boolean {
@@ -12,6 +16,11 @@ function isJsonParseError(error: unknown): boolean {
 
   const candidate = error as SyntaxError & { status?: unknown; type?: unknown };
   return candidate.status === 400 && candidate.type === "entity.parse.failed";
+}
+
+function getSafeRequestPath(req: Request): string {
+  const pathOnly = req.originalUrl.split("?")[0] || "/";
+  return pathOnly.replace(/[0-9a-fA-F]{24}/g, ":id").slice(0, 256);
 }
 
 export function errorHandler(
@@ -24,7 +33,7 @@ export function errorHandler(
   const context = {
     requestId,
     method: req.method,
-    path: req.originalUrl,
+    path: getSafeRequestPath(req),
   };
 
   if (res.headersSent) {
@@ -38,6 +47,7 @@ export function errorHandler(
   let message = "An unexpected server error occurred.";
   let details: ApiErrorDetail[] | undefined;
   let logMessage = "Unexpected request failure.";
+  let logMetadata: RequestLogMetadata | undefined;
 
   if (error instanceof ApiError) {
     status = error.status;
@@ -55,14 +65,15 @@ export function errorHandler(
     code = "CONFLICT";
     message = "The operation conflicts with existing data.";
     logMessage = "Duplicate key conflict.";
-  } else if (error instanceof Error && error.name === "UpstreamServiceError") {
+  } else if (error instanceof UpstreamServiceError) {
     status = 502;
     code = "UPSTREAM_ERROR";
     message = "An external service is currently unavailable.";
     logMessage = "External provider failure.";
+    logMetadata = toSafeUpstreamDiagnosticMetadata(error.diagnostic);
   }
 
-  logRequestError(context, logMessage);
+  logRequestError(context, logMessage, logMetadata);
 
   const body: ApiErrorBody = {
     success: false,

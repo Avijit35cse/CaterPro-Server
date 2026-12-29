@@ -15,7 +15,12 @@ import {
   webhookRateLimit,
 } from "../../middlewares/rate-limit.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
-import { ApiError, UpstreamServiceError } from "../../utils/api-error.js";
+import {
+  ApiError,
+  rewrapUpstreamServiceError,
+  UpstreamServiceError,
+  type UpstreamServiceStage,
+} from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
 import {
   findBookingById,
@@ -109,6 +114,10 @@ function getCallbackBaseUrl(): string {
   ) {
     throw new UpstreamServiceError(
       "SSLCommerz Live requires an HTTPS callback base URL.",
+      {
+        code: "INVALID_INPUT",
+        stage: "payment.callback_build",
+      },
     );
   }
 
@@ -246,7 +255,28 @@ async function initiateSSLCommerzCheckout(
     );
   }
 
+  const startedAt = Date.now();
+  let failureStage: UpstreamServiceStage = "payment.callback_build";
+
   try {
+    const successUrl = buildCallbackUrl(
+      "success",
+      attemptId.toHexString(),
+    );
+    const failUrl = buildCallbackUrl(
+      "fail",
+      attemptId.toHexString(),
+    );
+    const cancelUrl = buildCallbackUrl(
+      "cancel",
+      attemptId.toHexString(),
+    );
+    const ipnUrl = buildCallbackUrl(
+      "ipn",
+      attemptId.toHexString(),
+    );
+
+    failureStage = "payment.checkout_init";
     const session = await createSSLCommerzSession({
       transactionId: internalTransactionId,
       bookingReference,
@@ -261,24 +291,13 @@ async function initiateSSLCommerzCheckout(
           : {}),
       },
       productName: `CaterPro booking ${bookingReference}`,
-      successUrl: buildCallbackUrl(
-        "success",
-        attemptId.toHexString(),
-      ),
-      failUrl: buildCallbackUrl(
-        "fail",
-        attemptId.toHexString(),
-      ),
-      cancelUrl: buildCallbackUrl(
-        "cancel",
-        attemptId.toHexString(),
-      ),
-      ipnUrl: buildCallbackUrl(
-        "ipn",
-        attemptId.toHexString(),
-      ),
+      successUrl,
+      failUrl,
+      cancelUrl,
+      ipnUrl,
     });
 
+    failureStage = "payment.session_persist";
     const updated = await setProviderSessionIdById(
       attemptId,
       session.sessionKey,
@@ -288,6 +307,11 @@ async function initiateSSLCommerzCheckout(
     if (!updated) {
       throw new UpstreamServiceError(
         "The payment attempt is no longer pending.",
+        {
+          code: "PERSISTENCE_FAILED",
+          stage: "payment.session_persist",
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+        },
       );
     }
 
@@ -310,8 +334,26 @@ async function initiateSSLCommerzCheckout(
       throw error;
     }
 
+    if (error instanceof UpstreamServiceError) {
+      throw rewrapUpstreamServiceError(
+        error,
+        "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
+      );
+    }
+
     throw new UpstreamServiceError(
       "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
+      {
+        code:
+          failureStage === "payment.session_persist"
+            ? "PERSISTENCE_FAILED"
+            : failureStage === "payment.callback_build"
+              ? "INVALID_INPUT"
+              : "UNKNOWN",
+        stage: failureStage,
+        errorName: error instanceof Error ? error.name : undefined,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      },
     );
   }
 }
