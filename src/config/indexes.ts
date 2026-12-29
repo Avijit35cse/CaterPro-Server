@@ -182,6 +182,18 @@ export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
     options: {},
   },
   {
+    collection: COLLECTIONS.testimonials,
+    name: "testimonials_reviewId_unique",
+    key: { reviewId: 1 },
+    options: { unique: true },
+  },
+  {
+    collection: COLLECTIONS.testimonials,
+    name: "testimonials_isPublished_publishedAt",
+    key: { isPublished: 1, publishedAt: -1, _id: -1 },
+    options: {},
+  },
+  {
     collection: COLLECTIONS.notifications,
     name: "notifications_customerId_readState_createdAt",
     key: { customerId: 1, readState: 1, createdAt: -1 },

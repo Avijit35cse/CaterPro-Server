@@ -28,6 +28,10 @@ import {
 } from "../modules/payments/payment.routes.js";
 import { notificationsRouter } from "../modules/notifications/notification.routes.js";
 import { bookingReviewsRouter } from "../modules/reviews/review.routes.js";
+import {
+  adminTestimonialsRouter,
+  testimonialRouter,
+} from "../modules/testimonials/testimonial.routes.js";
 import { adminAccessRequestsRouter, adminUsersRouter } from "../modules/users/admin-users.routes.js";
 import { managerAccessRequestsRouter } from "../modules/users/manager-access-request.routes.js";
 import { meRouter } from "../modules/users/me.routes.js";
@@ -41,6 +45,7 @@ v1Router.use("/webhooks/sslcommerz", express.urlencoded({ extended: false }), ss
 // Public catalog endpoints are mounted without requireAuth.
 v1Router.use("/categories", categoryRouter);
 v1Router.use("/packages", packageRouter);
+v1Router.use("/testimonials", testimonialRouter);
 
 // Identity context and domain module routers.
 v1Router.use("/me", meRouter);
@@ -80,4 +85,5 @@ v1Router.use(
   adminPackagesRouter,
   adminAccessRequestsRouter,
   adminUsersRouter,
+  adminTestimonialsRouter,
 );

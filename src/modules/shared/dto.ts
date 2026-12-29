@@ -52,6 +52,14 @@ import type {
   ManagerAccessRequestReviewDto,
 } from "../users/manager-access-request.types.js";
 import type { StoredReviewDocument, ReviewDto, ReviewRating } from "../reviews/review.types.js";
+import {
+  TESTIMONIAL_ATTRIBUTION,
+  type AdminReviewDto,
+  type AdminReviewPublicationDto,
+  type PublicTestimonialDto,
+  type StoredTestimonialPublicationDocument,
+  type TestimonialPublicationDto,
+} from "../testimonials/testimonial.types.js";
 import type {
   StoredBookingIssueDocument,
   BookingIssueDto,
@@ -403,6 +411,60 @@ export function toReviewDto(review: StoredReviewDocument): ReviewDto {
     ...(review.managerId ? { managerId: hex(review.managerId) } : {}),
     rating: Number(review.rating) as ReviewRating,
     ...(review.text !== undefined ? { text: review.text } : {}),
+    createdAt: isoDate(review.createdAt),
+    updatedAt: isoDate(review.updatedAt),
+  };
+}
+
+export function toPublicTestimonialDto(
+  review: StoredReviewDocument,
+  publication: StoredTestimonialPublicationDocument,
+): PublicTestimonialDto {
+  return {
+    rating: Number(review.rating) as ReviewRating,
+    ...(review.text !== undefined ? { text: review.text } : {}),
+    attribution: TESTIMONIAL_ATTRIBUTION,
+    publishedAt: isoDate(publication.publishedAt ?? publication.createdAt),
+  };
+}
+
+export function toTestimonialPublicationDto(
+  publication: StoredTestimonialPublicationDocument,
+): TestimonialPublicationDto {
+  return {
+    reviewId: hex(publication.reviewId),
+    isPublished: publication.isPublished,
+    ...(publication.publishedAt !== undefined
+      ? { publishedAt: isoDate(publication.publishedAt) }
+      : {}),
+    ...(publication.unpublishedAt !== undefined
+      ? { unpublishedAt: isoDate(publication.unpublishedAt) }
+      : {}),
+  };
+}
+
+export function toAdminReviewDto(
+  review: StoredReviewDocument,
+  publication?: StoredTestimonialPublicationDocument | null,
+  booking?: StoredBookingDocument,
+): AdminReviewDto {
+  const publicationDto: AdminReviewPublicationDto = {
+    isPublished: publication?.isPublished === true,
+    ...(publication?.publishedAt !== undefined
+      ? { publishedAt: isoDate(publication.publishedAt) }
+      : {}),
+    ...(publication?.unpublishedAt !== undefined
+      ? { unpublishedAt: isoDate(publication.unpublishedAt) }
+      : {}),
+  };
+
+  return {
+    id: hex(review._id),
+    rating: Number(review.rating) as ReviewRating,
+    ...(review.text !== undefined ? { text: review.text } : {}),
+    ...(booking ? { bookingReference: booking.bookingReference } : {}),
+    ...(booking ? { packageName: booking.packageSnapshot.packageName } : {}),
+    publication: publicationDto,
     createdAt: isoDate(review.createdAt),
     updatedAt: isoDate(review.updatedAt),
   };

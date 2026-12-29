@@ -2,19 +2,15 @@ import { Router } from "express";
 import { Int32 } from "mongodb";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
-import type { ApiErrorDetail } from "../../types/api.js";
 import { ApiError } from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
 import { findBookingByIdForCustomer } from "../bookings/booking.repository.js";
-import {
-  assertAllowedBodyKeys,
-  getTrustedUserId,
-  parseObjectIdParam,
-  parseString,
-  throwIfInvalid,
-} from "../shared/validation.js";
+import { getTrustedUserId, parseObjectIdParam } from "../shared/validation.js";
 import { createReview, findReviewByBookingId } from "./review.repository.js";
-import type { ReviewRating } from "./review.types.js";
+import {
+  isReviewEligibleForSubmission,
+  parseReviewSubmissionInput,
+} from "./review-rules.js";
 
 export const bookingReviewsRouter = Router();
 
@@ -25,30 +21,7 @@ bookingReviewsRouter.post(
   requireRole("Customer"),
   async (req, res, next) => {
     try {
-      const details: ApiErrorDetail[] = [];
-      const body = assertAllowedBodyKeys(req.body, ["rating", "text"], details);
-
-      const rawRating = body.rating;
-      let rating: ReviewRating | undefined;
-      if (rawRating === undefined) {
-        details.push({ field: "rating", message: "This field is required." });
-      } else if (
-        typeof rawRating !== "number" &&
-        typeof rawRating !== "string"
-      ) {
-        details.push({ field: "rating", message: "Must be an integer between 1 and 5." });
-      } else {
-        const numeric = Number(rawRating);
-        if (!Number.isInteger(numeric) || numeric < 1 || numeric > 5) {
-          details.push({ field: "rating", message: "Must be an integer between 1 and 5." });
-        } else {
-          rating = numeric as ReviewRating;
-        }
-      }
-
-      const text = parseString(body.text, "text", { maxLength: 2000 }, details);
-      throwIfInvalid(details);
-
+      const input = parseReviewSubmissionInput(req.body);
       const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
       const customerId = getTrustedUserId(req);
       const booking = await findBookingByIdForCustomer(bookingId, customerId);
@@ -56,7 +29,7 @@ bookingReviewsRouter.post(
       if (!booking) {
         throw new ApiError(404, "NOT_FOUND", "Booking not found.");
       }
-      if (booking.eventProgress !== "Completed") {
+      if (!isReviewEligibleForSubmission(booking)) {
         throw new ApiError(
           409,
           "CONFLICT",
@@ -75,8 +48,8 @@ bookingReviewsRouter.post(
         customerId,
         packageId: booking.packageId,
         managerId: booking.managerId,
-        rating: new Int32(rating!),
-        ...(text !== undefined ? { text } : {}),
+        rating: new Int32(input.rating),
+        ...(input.text !== undefined ? { text: input.text } : {}),
         createdAt: now,
         updatedAt: now,
       });

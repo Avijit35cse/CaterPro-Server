@@ -84,10 +84,11 @@ All application endpoints are mounted under `/api/v1`; Better Auth is mounted at
 | **Manager self-service** `/api/v1/managers/me/*` | Manager dashboard metrics, profile/business profile get/update, own package CRUD (embedded menu items), own booking list, own payment-attempt list. |
 | **Bookings** `/api/v1/bookings` | Create booking requests; role-scoped booking list/detail; Customer pending-booking cancellation and own-booking issue reporting; Manager accept/reject decision; Manager event-progress transitions; booking-scoped payment attempts and reviews. |
 | **Payments** `/api/v1/payment-attempts`, `/api/v1/bookings/:bookingId/payment-attempts`, `/api/v1/webhooks/sslcommerz/*` | Payment attempt initiation (Customer), attempt detail, verification, role-scoped attempt lists for Customer/Manager/Admin, SSLCommerz success/fail/cancel/IPN webhook handling. |
-| **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, reported booking-issue list/detail filtering and append-only internal handling notes, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
+| **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, reported booking-issue list/detail filtering and append-only internal handling notes, review moderation and testimonial publish/unpublish, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
 | **Notifications** `/api/v1/notifications` | Customer-scoped in-app notification list and mark-as-read (own notifications only). |
 | **Manager access requests** `/api/v1/manager-access-requests` | Customer requests for Catering Manager access (status-only/empty request body; no self-approval). |
 | **Reviews** `/api/v1/bookings/:bookingId/reviews` | Customer review submission for own completed booking (one per booking, payment not required). |
+| **Testimonials** `/api/v1/testimonials`, `/api/v1/admin/reviews*` | Admin-only review moderation listing and explicit testimonial publish/unpublish; public read-only list of explicitly published testimonials with anonymous attribution and no internal IDs or private customer/package data. |
 | **AI** `/api/v1/ai/chat` | Rate-limited CaterPro Assistant endpoint; server-side Gemini call grounded in MongoDB catalog data with validation and deterministic fallback. |
 | **Analytics** (`src/modules/analytics/dashboard.routes.ts`, `src/data/aggregations.ts`) | MongoDB aggregation pipelines providing booking status/event-progress distributions, monthly verified revenue, verified-revenue summary, awaiting-payment counts, failed attempts, popular packages, and bookings per manager for role dashboards. |
 
@@ -243,6 +244,13 @@ See the environment-variable table above for each variable's purpose and require
 - Managers can update availability only for their own packages; Admins inspect availability and control visibility.
 - Hidden packages are excluded from public package listings, search, featured results, category-filtered package queries, direct public details, and new booking requests. Visible but Unavailable packages remain publicly discoverable and show an Unavailable state, but new booking requests are rejected. Existing bookings, booking snapshots, and pricing remain unchanged.
 
+## Public testimonials
+
+- Customer reviews remain private by default and never become public automatically. Only an Admin can explicitly publish an existing review through a separate `testimonials` publication artifact (`testimonials.reviewId` unique).
+- Admin-only endpoints: `GET /api/v1/admin/reviews` lists existing reviews with publication state; `POST /api/v1/admin/reviews/:reviewId/publication` publishes/reactivates a review as a testimonial; `DELETE /api/v1/admin/reviews/:reviewId/publication` unpublishes it. Duplicate and concurrent publication attempts return `409 CONFLICT`; unpublishing preserves the original review and all booking/payment records.
+- Public endpoint `GET /api/v1/testimonials` returns only published testimonials. The public DTO is strictly allowlisted to `rating`, optional `text`, `attribution: "CaterPro Customer"`, and `publishedAt`; it never exposes customer, booking, review, package, manager, profile, or contact identifiers, and creates no package links.
+- Publication/unpublication does not change review eligibility, submission, rating, uniqueness, booking, payment, or customer account rules. Review editing/deletion remains unimplemented.
+
 ## Reported booking issues
 
 - A Customer can submit a free-text issue report only for their own booking via `POST /api/v1/bookings/:bookingId/issues`. The issue is stored separately in `bookingIssues`; no issue categories, fraud scores, status values, automatic detection, or automatic booking/payment/account actions are introduced.
@@ -258,7 +266,7 @@ See the environment-variable table above for each variable's purpose and require
 - **Payment reconciliation/expiry workflows:** late/second captured payment reconciliation, Admin manual-review case workflows, and payment-attempt expiry enforcement are not wired into production payment processing. Do not infer them from helper functions or unit tests; approved rules are required before implementation.
 - **Booking-issue resolution actions:** issue categories, statuses, scoring, automated detection/action, resolution rules, booking cancellation/rejection exceptions, refunds/reversals, and account penalties remain pending; the implemented workflow is limited to own-booking reporting, Admin review, and append-only internal notes.
 - **Quotations and price negotiation:** not supported; the model is fixed-price packages with full payment after service completion.
-- **Public testimonials:** review publication/moderation rules are pending; reviews are not automatically public testimonials.
+- **Review editing/deletion and non-publication moderation states:** not implemented. Reviews remain private by default and are published only through explicit Admin publication artifacts; no Pending/Rejected/Approved review workflow or rating aggregation is defined.
 - **Manager deactivation/role-change policy details:** explicit `managerActive === false` currently denies authenticated access for Catering Managers; broader session/display/audit effects remain subject to pending business-rule confirmation.
 - **AI access scope:** `/api/v1/ai/chat` is public and rate-limited; exact Guest vs Customer scope remains pending.
 

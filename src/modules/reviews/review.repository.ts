@@ -1,6 +1,8 @@
 import type { ClientSession, ObjectId } from "mongodb";
 import { COLLECTIONS } from "../../config/collections.js";
 import { getApplicationCollection } from "../../data/collection.js";
+import type { MongoFilter, MongoSort } from "../../data/mongo-types.js";
+import type { MongoPaginationOptions } from "../../data/pagination.js";
 import type {
   ReviewDocument,
   ReviewInsertDocument,
@@ -10,6 +12,14 @@ import type {
 export interface ReviewRepoDeps {
   readonly session?: ClientSession;
 }
+
+export interface ListReviewsQuery {
+  readonly filter?: MongoFilter<ReviewDocument>;
+  readonly sort?: MongoSort;
+  readonly pagination: MongoPaginationOptions;
+}
+
+const DEFAULT_REVIEW_SORT: MongoSort = { createdAt: -1, _id: -1 };
 
 async function getReviewsCollection() {
   return getApplicationCollection<ReviewDocument>(COLLECTIONS.reviews);
@@ -40,4 +50,38 @@ export async function findReviewByBookingId(
   const collection = await getReviewsCollection();
 
   return collection.findOne({ bookingId }, withSession(deps));
+}
+
+export async function findReviewById(
+  reviewId: ObjectId,
+  deps?: ReviewRepoDeps,
+): Promise<StoredReviewDocument | null> {
+  const collection = await getReviewsCollection();
+
+  return collection.findOne({ _id: reviewId }, withSession(deps));
+}
+
+export async function listReviews(
+  query: ListReviewsQuery,
+  deps?: ReviewRepoDeps,
+): Promise<StoredReviewDocument[]> {
+  const collection = await getReviewsCollection();
+
+  return collection
+    .find(query.filter ?? {}, {
+      ...withSession(deps),
+      sort: query.sort ?? DEFAULT_REVIEW_SORT,
+      skip: query.pagination.skip,
+      limit: query.pagination.limit,
+    })
+    .toArray();
+}
+
+export async function countReviews(
+  filter: MongoFilter<ReviewDocument> = {},
+  deps?: ReviewRepoDeps,
+): Promise<number> {
+  const collection = await getReviewsCollection();
+
+  return collection.countDocuments(filter, withSession(deps));
 }
