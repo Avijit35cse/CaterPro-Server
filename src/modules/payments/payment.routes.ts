@@ -1,25 +1,22 @@
-
 import { randomBytes } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { ObjectId } from "mongodb";
 import type { MongoFilter } from "../../data/mongo-types.js";
+import { isDuplicateKeyError } from "../../data/mongo-errors.js";
 import { getEnvironment } from "../../config/env.js";
 import {
-  createSSLCommerzSession,
-  parseBdtToPoisha,
-} from "../../lib/sslcommerz.js";
+  createStripeCheckoutSession,
+  getStripeReturnUrlPolicy,
+  parseBdtToMinorUnits,
+  validateStripeReturnUrl,
+} from "../../lib/stripe.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
-import {
-  paymentRateLimit,
-  webhookRateLimit,
-} from "../../middlewares/rate-limit.middleware.js";
+import { paymentRateLimit } from "../../middlewares/rate-limit.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
 import {
   ApiError,
-  rewrapUpstreamServiceError,
   UpstreamServiceError,
-  type UpstreamServiceStage,
 } from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
 import {
@@ -41,48 +38,34 @@ import {
   throwIfInvalid,
 } from "../shared/validation.js";
 import {
-  appendPendingPaymentAttemptEventById,
   countPaymentAttempts,
   createPaymentAttempt,
   findPaymentAttemptById,
   findPaymentAttemptByIdForCustomer,
   findPaymentAttemptByIdForManager,
-  findPaymentAttemptByInternalTransactionId,
+  findPaymentAttemptByIdempotencyKey,
+  findPendingStripePaymentAttemptByBookingId,
   listPaymentAttempts,
-  setProviderSessionIdById,
+  setProviderCheckoutSessionById,
 } from "./payment-attempt.repository.js";
 import {
+  ACTIVE_PAYMENT_PROVIDER,
   PAYMENT_ATTEMPT_STATUSES,
   type PaymentAttemptDocument,
+  type StoredPaymentAttemptDocument,
 } from "./payment-attempt.types.js";
 import {
   isBookingEligibleForPayment,
+  isReusablePendingStripeAttempt,
   paymentProfileIssueMessage,
   resolvePaymentProfileContact,
 } from "./payment-rules.js";
-import {
-  processSSLCommerzNotification,
-  refreshAttemptFromSSLCommerz,
-  type SSLCommerzNotificationChannel,
-} from "./payment-verification.service.js";
 
 export const bookingPaymentAttemptsRouter = Router();
 export const paymentAttemptsRouter = Router();
 export const customerPaymentAttemptsRouter = Router();
 export const managerPaymentAttemptsRouter = Router();
 export const adminPaymentAttemptsRouter = Router();
-export const sslCommerzWebhookRouter = Router();
-
-const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1000;
-
-interface CachedCheckoutSession {
-  readonly attemptId: string;
-  readonly checkoutUrl: string;
-  readonly providerSessionId: string;
-  readonly expiresAt: number;
-}
-
-const idempotencyCache = new Map<string, CachedCheckoutSession>();
 
 interface InitiationDescriptor {
   readonly checkoutUrl: string;
@@ -96,46 +79,35 @@ function getIdempotencyKey(req: Request): string | undefined {
 
   const trimmed = raw.trim();
 
-  return /^[\w-]{8,128}$/.test(trimmed)
-    ? trimmed
-    : undefined;
+  return /^[\w-]{8,128}$/.test(trimmed) ? trimmed : undefined;
 }
 
-function getCallbackBaseUrl(): string {
-  const environment = getEnvironment();
-
-  const baseUrl =
-    environment.sslCommerzCallbackBaseUrl ??
-    environment.betterAuthUrl;
-
-  if (
-    environment.sslCommerzIsLive &&
-    !baseUrl.startsWith("https://")
-  ) {
-    throw new UpstreamServiceError(
-      "SSLCommerz Live requires an HTTPS callback base URL.",
-      {
-        code: "INVALID_INPUT",
-        stage: "payment.callback_build",
-      },
-    );
-  }
-
-  return baseUrl;
-}
-
-function buildCallbackUrl(
-  channel: SSLCommerzNotificationChannel,
-  attemptId: string,
+function buildClientReturnUrl(
+  bookingId: ObjectId,
+  paymentStatus: "returned" | "cancelled",
 ): string {
+  const clientUrl = getEnvironment().clientUrl;
   const url = new URL(
-    `/api/v1/webhooks/sslcommerz/${channel}`,
-    getCallbackBaseUrl(),
+    `/dashboard/customer/bookings/${bookingId.toHexString()}`,
+    clientUrl,
   );
-
-  url.searchParams.set("attemptId", attemptId);
-
+  url.searchParams.set("payment", paymentStatus);
   return url.toString();
+}
+
+function toInitiationResponse(
+  attempt: StoredPaymentAttemptDocument,
+  descriptor: InitiationDescriptor,
+) {
+  return {
+    attemptId: attempt._id.toHexString(),
+    internalTransactionId: attempt.internalTransactionId,
+    amount: attempt.amount.toString(),
+    currency: attempt.currency,
+    provider: attempt.provider,
+    attemptStatus: attempt.attemptStatus,
+    paymentFlowDescriptor: descriptor,
+  };
 }
 
 async function respondWithAttemptList(
@@ -188,9 +160,7 @@ async function respondWithAttemptList(
 
   throwIfInvalid(details);
 
-  const conditions: MongoFilter<PaymentAttemptDocument>[] = [
-    baseFilter,
-  ];
+  const conditions: MongoFilter<PaymentAttemptDocument>[] = [baseFilter];
 
   if (attemptStatus) conditions.push({ attemptStatus });
   if (bookingId) conditions.push({ bookingId });
@@ -210,9 +180,7 @@ async function respondWithAttemptList(
   }
 
   const filter: MongoFilter<PaymentAttemptDocument> =
-    conditions.length === 1
-      ? conditions[0]!
-      : { $and: conditions };
+    conditions.length === 1 ? conditions[0]! : { $and: conditions };
 
   const [attempts, total] = await Promise.all([
     listPaymentAttempts({
@@ -222,140 +190,15 @@ async function respondWithAttemptList(
     countPaymentAttempts(filter),
   ]);
 
-  sendSuccess(
-    res,
-    attempts.map(toPaymentAttemptDto),
-    {
-      meta: {
-        pagination: buildPaginationMeta(
-          pagination!.page,
-          pagination!.limit,
-          total,
-        ),
-      },
+  sendSuccess(res, attempts.map(toPaymentAttemptDto), {
+    meta: {
+      pagination: buildPaginationMeta(
+        pagination!.page,
+        pagination!.limit,
+        total,
+      ),
     },
-  );
-}
-
-async function initiateSSLCommerzCheckout(
-  attemptId: ObjectId,
-  internalTransactionId: string,
-  bookingReference: string,
-  amountBdt: string,
-  customerId: ObjectId,
-): Promise<InitiationDescriptor> {
-  const customer = await findUserById(customerId);
-  const paymentProfile = resolvePaymentProfileContact(customer);
-
-  if (!paymentProfile.ok) {
-    throw new ApiError(
-      409,
-      "CONFLICT",
-      paymentProfileIssueMessage(paymentProfile.issue),
-    );
-  }
-
-  const startedAt = Date.now();
-  let failureStage: UpstreamServiceStage = "payment.callback_build";
-
-  try {
-    const successUrl = buildCallbackUrl(
-      "success",
-      attemptId.toHexString(),
-    );
-    const failUrl = buildCallbackUrl(
-      "fail",
-      attemptId.toHexString(),
-    );
-    const cancelUrl = buildCallbackUrl(
-      "cancel",
-      attemptId.toHexString(),
-    );
-    const ipnUrl = buildCallbackUrl(
-      "ipn",
-      attemptId.toHexString(),
-    );
-
-    failureStage = "payment.checkout_init";
-    const session = await createSSLCommerzSession({
-      transactionId: internalTransactionId,
-      bookingReference,
-      amount: amountBdt,
-      currency: "BDT",
-      customer: {
-        name: customer?.name ?? "CaterPro Customer",
-        email: paymentProfile.email,
-        phone: paymentProfile.contactNumber,
-        ...(customer?.profile?.address
-          ? { address: customer.profile.address }
-          : {}),
-      },
-      productName: `CaterPro booking ${bookingReference}`,
-      successUrl,
-      failUrl,
-      cancelUrl,
-      ipnUrl,
-    });
-
-    failureStage = "payment.session_persist";
-    const updated = await setProviderSessionIdById(
-      attemptId,
-      session.sessionKey,
-      new Date(),
-    );
-
-    if (!updated) {
-      throw new UpstreamServiceError(
-        "The payment attempt is no longer pending.",
-        {
-          code: "PERSISTENCE_FAILED",
-          stage: "payment.session_persist",
-          elapsedMs: Math.max(0, Date.now() - startedAt),
-        },
-      );
-    }
-
-    return {
-      checkoutUrl: session.checkoutUrl,
-      providerSessionId: session.sessionKey,
-    };
-  } catch (error) {
-    /*
-     * IMPORTANT:
-     * Do not mark the attempt Failed here.
-     *
-     * The provider may have created a checkout session even when
-     * the response was lost or local persistence failed.
-     *
-     * The attempt remains Pending until provider-side verification
-     * establishes its actual outcome.
-     */
-    if (error instanceof ApiError) {
-      throw error;
-    }
-
-    if (error instanceof UpstreamServiceError) {
-      throw rewrapUpstreamServiceError(
-        error,
-        "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
-      );
-    }
-
-    throw new UpstreamServiceError(
-      "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
-      {
-        code:
-          failureStage === "payment.session_persist"
-            ? "PERSISTENCE_FAILED"
-            : failureStage === "payment.callback_build"
-              ? "INVALID_INPUT"
-              : "UNKNOWN",
-        stage: failureStage,
-        errorName: error instanceof Error ? error.name : undefined,
-        elapsedMs: Math.max(0, Date.now() - startedAt),
-      },
-    );
-  }
+  });
 }
 
 /**
@@ -375,24 +218,13 @@ bookingPaymentAttemptsRouter.post(
       assertAllowedBodyKeys(req.body, [], details);
       throwIfInvalid(details);
 
-      const bookingId = parseObjectIdParam(
-        req.params.bookingId,
-        "bookingId",
-      );
-
+      const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
       const customerId = getTrustedUserId(req);
 
-      const booking = await findBookingByIdForCustomer(
-        bookingId,
-        customerId,
-      );
+      const booking = await findBookingByIdForCustomer(bookingId, customerId);
 
       if (!booking) {
-        throw new ApiError(
-          404,
-          "NOT_FOUND",
-          "Booking not found.",
-        );
+        throw new ApiError(404, "NOT_FOUND", "Booking not found.");
       }
 
       if (!isBookingEligibleForPayment(booking)) {
@@ -407,62 +239,18 @@ bookingPaymentAttemptsRouter.post(
         throw new ApiError(
           409,
           "CONFLICT",
-          "SSLCommerz payment supports BDT bookings only.",
+          "Stripe payment supports BDT bookings only.",
         );
       }
 
-      const idempotencyKey = getIdempotencyKey(req);
-
-      const cacheKey =
-        `${customerId.toHexString()}:` +
-        `${bookingId.toHexString()}:` +
-        `${idempotencyKey}`;
-
-      if (idempotencyKey) {
-        const cached = idempotencyCache.get(cacheKey);
-
-        if (cached && cached.expiresAt > Date.now()) {
-          const existing = await findPaymentAttemptById(
-            new ObjectId(cached.attemptId),
-          );
-
-          if (
-            existing &&
-            existing.attemptStatus === "Pending" &&
-            existing.providerSessionId
-          ) {
-            sendSuccess(
-              res,
-              {
-                attemptId: existing._id.toHexString(),
-                internalTransactionId:
-                  existing.internalTransactionId,
-                amount: existing.amount.toString(),
-                currency: existing.currency,
-                provider: existing.provider,
-                attemptStatus: existing.attemptStatus,
-                paymentFlowDescriptor: {
-                  checkoutUrl: cached.checkoutUrl,
-                  providerSessionId: cached.providerSessionId,
-                },
-              },
-              { status: 200 },
-            );
-
-            return;
-          }
-
-          idempotencyCache.delete(cacheKey);
-        } else if (cached) {
-          idempotencyCache.delete(cacheKey);
-        }
-      }
-
-      if (parseBdtToPoisha(booking.pricingSnapshot.totalAmount.toString()) === null) {
+      const amountMinorUnits = parseBdtToMinorUnits(
+        booking.pricingSnapshot.totalAmount.toString(),
+      );
+      if (amountMinorUnits === null) {
         throw new ApiError(
           409,
           "CONFLICT",
-          "The booking amount is outside the supported SSLCommerz BDT range.",
+          "The booking amount is outside the supported Stripe BDT range.",
         );
       }
 
@@ -476,55 +264,173 @@ bookingPaymentAttemptsRouter.post(
         );
       }
 
-      const now = new Date();
-
-      const internalTransactionId =
-        `CPTX-${randomBytes(12).toString("hex")}`;
-
-      const attempt = await createPaymentAttempt({
-        internalTransactionId,
-        bookingId: booking._id,
-        customerId,
-        managerId: booking.managerId,
-        amount: booking.pricingSnapshot.totalAmount,
-        currency: booking.pricingSnapshot.currency,
-        provider: "SSLCommerz",
-        attemptStatus: "Pending",
-        initiatedAt: now,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      const descriptor = await initiateSSLCommerzCheckout(
-        attempt._id,
-        internalTransactionId,
-        booking.bookingReference,
-        attempt.amount.toString(),
-        customerId,
+      const returnUrlPolicy = getStripeReturnUrlPolicy();
+      const successUrl = validateStripeReturnUrl(
+        buildClientReturnUrl(booking._id, "returned"),
+        "success URL",
+        returnUrlPolicy,
       );
+      const cancelUrl = validateStripeReturnUrl(
+        buildClientReturnUrl(booking._id, "cancelled"),
+        "cancel URL",
+        returnUrlPolicy,
+      );
+
+      const idempotencyKey = getIdempotencyKey(req);
+      let attempt: StoredPaymentAttemptDocument | null = null;
+      let reusedExisting = false;
 
       if (idempotencyKey) {
-        idempotencyCache.set(cacheKey, {
-          attemptId: attempt._id.toHexString(),
-          checkoutUrl: descriptor.checkoutUrl,
-          providerSessionId: descriptor.providerSessionId,
-          expiresAt: Date.now() + IDEMPOTENCY_WINDOW_MS,
-        });
+        attempt = await findPaymentAttemptByIdempotencyKey(
+          customerId,
+          bookingId,
+          idempotencyKey,
+        );
+        if (attempt) reusedExisting = true;
       }
 
-      sendSuccess(
-        res,
+      if (!attempt) {
+        const pendingAttempt =
+          await findPendingStripePaymentAttemptByBookingId(bookingId);
+        if (
+          pendingAttempt &&
+          isReusablePendingStripeAttempt(pendingAttempt, bookingId)
+        ) {
+          attempt = pendingAttempt;
+          reusedExisting = true;
+        }
+      }
+
+      if (!attempt) {
+        const now = new Date();
+        const internalTransactionId = `CPTX-${randomBytes(12).toString("hex")}`;
+
+        try {
+          attempt = await createPaymentAttempt({
+            internalTransactionId,
+            bookingId: booking._id,
+            customerId,
+            managerId: booking.managerId,
+            amount: booking.pricingSnapshot.totalAmount,
+            currency: booking.pricingSnapshot.currency,
+            provider: ACTIVE_PAYMENT_PROVIDER,
+            attemptStatus: "Pending",
+            initiatedAt: now,
+            createdAt: now,
+            updatedAt: now,
+            ...(idempotencyKey ? { initiationIdempotencyKey: idempotencyKey } : {}),
+          });
+        } catch (error) {
+          if (isDuplicateKeyError(error)) {
+            let existing: StoredPaymentAttemptDocument | null = null;
+            if (idempotencyKey) {
+              existing = await findPaymentAttemptByIdempotencyKey(
+                customerId,
+                bookingId,
+                idempotencyKey,
+              );
+            }
+            if (!existing) {
+              existing =
+                await findPendingStripePaymentAttemptByBookingId(bookingId);
+            }
+            if (!existing) throw error;
+            attempt = existing;
+            reusedExisting = true;
+          } else {
+            throw error;
+          }
+        }
+      }
+
+      if (!attempt) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "The payment attempt could not be created.",
+        );
+      }
+
+      if (attempt.provider !== ACTIVE_PAYMENT_PROVIDER) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "This payment attempt is not eligible for Stripe checkout.",
+        );
+      }
+
+      if (attempt.attemptStatus !== "Pending") {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "This payment attempt is no longer pending.",
+        );
+      }
+
+      if (attempt.providerSessionId && attempt.checkoutUrl) {
+        sendSuccess(
+          res,
+          toInitiationResponse(attempt, {
+            checkoutUrl: attempt.checkoutUrl,
+            providerSessionId: attempt.providerSessionId,
+          }),
+          { status: 200 },
+        );
+        return;
+      }
+
+      const attemptAmountMinorUnits = parseBdtToMinorUnits(
+        attempt.amount.toString(),
+      );
+      if (attemptAmountMinorUnits === null) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "The payment attempt amount is outside the supported Stripe BDT range.",
+        );
+      }
+
+      const stripeSession = await createStripeCheckoutSession(
         {
           attemptId: attempt._id.toHexString(),
-          internalTransactionId,
-          amount: attempt.amount.toString(),
-          currency: attempt.currency,
-          provider: attempt.provider,
-          attemptStatus: attempt.attemptStatus,
-          paymentFlowDescriptor: descriptor,
+          internalTransactionId: attempt.internalTransactionId,
+          bookingId: booking._id.toHexString(),
+          bookingReference: booking.bookingReference,
+          customerId: customerId.toHexString(),
+          managerId: booking.managerId.toHexString(),
+          amountMinorUnits: attemptAmountMinorUnits,
+          customerEmail: paymentProfile.email,
+          successUrl,
+          cancelUrl,
         },
-        { status: 201 },
+        undefined,
+        returnUrlPolicy,
       );
+      const descriptor: InitiationDescriptor = {
+        checkoutUrl: stripeSession.checkoutUrl,
+        providerSessionId: stripeSession.sessionId,
+      };
+
+      const updated = await setProviderCheckoutSessionById(
+        attempt._id,
+        descriptor.providerSessionId,
+        descriptor.checkoutUrl,
+        new Date(),
+      );
+
+      if (!updated) {
+        throw new UpstreamServiceError(
+          "The payment attempt is no longer pending.",
+          {
+            code: "PERSISTENCE_FAILED",
+            stage: "payment.session_persist",
+          },
+        );
+      }
+
+      sendSuccess(res, toInitiationResponse(updated, descriptor), {
+        status: reusedExisting ? 200 : 201,
+      });
     } catch (error) {
       next(error);
     }
@@ -539,10 +445,7 @@ bookingPaymentAttemptsRouter.get(
   requireAuth,
   async (req, res, next) => {
     try {
-      const bookingId = parseObjectIdParam(
-        req.params.bookingId,
-        "bookingId",
-      );
+      const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
 
       const userId = getTrustedUserId(req);
       const role = req.auth!.trustedRole;
@@ -551,21 +454,11 @@ bookingPaymentAttemptsRouter.get(
         role === "Admin"
           ? await findBookingById(bookingId)
           : role === "Customer"
-            ? await findBookingByIdForCustomer(
-                bookingId,
-                userId,
-              )
-            : await findBookingByIdForManager(
-                bookingId,
-                userId,
-              );
+            ? await findBookingByIdForCustomer(bookingId, userId)
+            : await findBookingByIdForManager(bookingId, userId);
 
       if (!booking) {
-        throw new ApiError(
-          404,
-          "NOT_FOUND",
-          "Booking not found.",
-        );
+        throw new ApiError(404, "NOT_FOUND", "Booking not found.");
       }
 
       await respondWithAttemptList(
@@ -588,10 +481,7 @@ paymentAttemptsRouter.get(
   requireAuth,
   async (req, res, next) => {
     try {
-      const attemptId = parseObjectIdParam(
-        req.params.attemptId,
-        "attemptId",
-      );
+      const attemptId = parseObjectIdParam(req.params.attemptId, "attemptId");
 
       const userId = getTrustedUserId(req);
       const role = req.auth!.trustedRole;
@@ -600,21 +490,11 @@ paymentAttemptsRouter.get(
         role === "Admin"
           ? await findPaymentAttemptById(attemptId)
           : role === "Customer"
-            ? await findPaymentAttemptByIdForCustomer(
-                attemptId,
-                userId,
-              )
-            : await findPaymentAttemptByIdForManager(
-                attemptId,
-                userId,
-              );
+            ? await findPaymentAttemptByIdForCustomer(attemptId, userId)
+            : await findPaymentAttemptByIdForManager(attemptId, userId);
 
       if (!attempt) {
-        throw new ApiError(
-          404,
-          "NOT_FOUND",
-          "Payment attempt not found.",
-        );
+        throw new ApiError(404, "NOT_FOUND", "Payment attempt not found.");
       }
 
       sendSuccess(res, toPaymentAttemptDto(attempt));
@@ -625,102 +505,7 @@ paymentAttemptsRouter.get(
 );
 
 /**
- * POST /api/v1/payment-attempts/:attemptId/verification
- *
- * FR-PAY-006/007
- */
-paymentAttemptsRouter.post(
-  "/:attemptId/verification",
-  requireAuth,
-  requireRole("Customer"),
-  paymentRateLimit,
-  async (req, res, next) => {
-    try {
-      const details: ApiErrorDetail[] = [];
-
-      assertAllowedBodyKeys(
-        req.body,
-        ["validationId"],
-        details,
-      );
-
-      const validationId = req.body?.validationId;
-
-      if (
-        validationId !== undefined &&
-        (
-          typeof validationId !== "string" ||
-          !/^\S{1,100}$/.test(validationId.trim())
-        )
-      ) {
-        details.push({
-          field: "validationId",
-          message:
-            "Must be a provider validation reference of up to 100 characters.",
-        });
-      }
-
-      throwIfInvalid(details);
-
-      const attemptId = parseObjectIdParam(
-        req.params.attemptId,
-        "attemptId",
-      );
-
-      const customerId = getTrustedUserId(req);
-
-      const attempt = await findPaymentAttemptByIdForCustomer(
-        attemptId,
-        customerId,
-      );
-
-      if (!attempt) {
-        throw new ApiError(
-          404,
-          "NOT_FOUND",
-          "Payment attempt not found.",
-        );
-      }
-
-      if (attempt.attemptStatus === "Failed") {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "This payment attempt failed. Start a new payment attempt for the booking.",
-        );
-      }
-
-      const refreshed = await refreshAttemptFromSSLCommerz(
-        attempt,
-        typeof validationId === "string"
-          ? validationId.trim()
-          : undefined,
-      );
-
-      const booking = await findBookingByIdForCustomer(
-        refreshed.bookingId,
-        customerId,
-      );
-
-      sendSuccess(res, {
-        attemptId: refreshed._id.toHexString(),
-        attemptStatus: refreshed.attemptStatus,
-        bookingPaymentOutcome:
-          booking?.bookingPaymentOutcome ?? "Awaiting Payment",
-        ...(refreshed.verifiedAt
-          ? {
-              verifiedAt: refreshed.verifiedAt.toISOString(),
-            }
-          : {}),
-      });
-    } catch (error) {
-      next(error);
-    }
-  },
-);
-
-/**
- * GET /api/v1/customer/payment-attempts
+ * GET /api/v1/customers/me/payment-attempts
  */
 customerPaymentAttemptsRouter.get(
   "/payment-attempts",
@@ -750,7 +535,7 @@ customerPaymentAttemptsRouter.get(
 );
 
 /**
- * GET /api/v1/manager/payment-attempts
+ * GET /api/v1/managers/me/payment-attempts
  */
 managerPaymentAttemptsRouter.get(
   "/payment-attempts",
@@ -804,269 +589,6 @@ adminPaymentAttemptsRouter.get(
           "limit",
         ],
       );
-    } catch (error) {
-      next(error);
-    }
-  },
-);
-
-/**
- * Builds a fixed frontend redirect URL.
- * No callback-supplied redirect URL is accepted.
- */
-function bookingRedirectUrl(
-  bookingId: ObjectId | undefined,
-  paymentStatus: "returned" | "failed" | "review",
-): string {
-  const clientUrl = getEnvironment().clientUrl;
-
-  const path = bookingId
-    ? `/dashboard/customer/bookings/${bookingId.toHexString()}`
-    : "/dashboard/customer/bookings";
-
-  const url = new URL(path, clientUrl);
-
-  url.searchParams.set("payment", paymentStatus);
-
-  return url.toString();
-}
-
-/**
- * Resolves an attempt from untrusted notification hints.
- *
- * This function is used only for audit/redirect context.
- * It must never be used as proof of payment.
- */
-async function findAttemptFromNotificationHint(
-  req: Request,
-) {
-  const tranId = req.body?.tran_id;
-
-  if (
-    typeof tranId === "string" &&
-    /^\S{1,64}$/.test(tranId.trim())
-  ) {
-    const byTranId =
-      await findPaymentAttemptByInternalTransactionId(
-        tranId.trim(),
-      );
-
-    if (byTranId) return byTranId;
-  }
-
-  const attemptId = req.query.attemptId;
-
-  if (
-    typeof attemptId === "string" &&
-    ObjectId.isValid(attemptId)
-  ) {
-    return findPaymentAttemptById(
-      new ObjectId(attemptId),
-    );
-  }
-
-  return null;
-}
-
-/**
- * Unverified callbacks are audit-only.
- *
- * A fail/cancel/IPN callback without val_id cannot change
- * a Pending payment attempt to Failed.
- */
-async function recordUnverifiedNotification(
-  req: Request,
-  channel: SSLCommerzNotificationChannel,
-): Promise<ObjectId | undefined> {
-  const attempt = await findAttemptFromNotificationHint(req);
-
-  if (!attempt) return undefined;
-
-  const now = new Date();
-
-  await appendPendingPaymentAttemptEventById(
-    attempt._id,
-    {
-      eventType: "sslcommerz_unverified_notification_received",
-      channel,
-      ...(typeof req.body?.tran_id === "string"
-        ? {
-            receivedTranId: req.body.tran_id.slice(0, 64),
-          }
-        : {}),
-      processedAt: now.toISOString(),
-      statusChanged: false,
-    },
-    now,
-  );
-
-  return attempt.bookingId;
-}
-
-/**
- * Maps the actual backend-verified result to a frontend redirect state.
- */
-function getRedirectStatus(
-  outcome:
-    | "settled"
-    | "already_paid"
-    | "failed"
-    | "risk_review",
-): "returned" | "failed" | "review" {
-  switch (outcome) {
-    case "failed":
-      return "failed";
-
-    case "risk_review":
-      return "review";
-
-    case "settled":
-    case "already_paid":
-      return "returned";
-  }
-}
-
-/**
- * Browser-facing SSLCommerz success callback.
- *
- * Payment settlement happens only after server-side provider validation.
- */
-sslCommerzWebhookRouter.post(
-  "/success",
-  webhookRateLimit,
-  async (req, res, next) => {
-    try {
-      const result = await processSSLCommerzNotification(
-        req.body ?? {},
-        "success",
-      );
-
-      res.redirect(
-        303,
-        bookingRedirectUrl(
-          result.bookingId,
-          getRedirectStatus(result.outcome),
-        ),
-      );
-    } catch (error) {
-      next(error);
-    }
-  },
-);
-
-/**
- * Browser-facing fail callback.
- *
- * A callback without val_id is unverified and audit-only.
- * A callback with val_id is checked directly with SSLCommerz.
- */
-sslCommerzWebhookRouter.post(
-  "/fail",
-  webhookRateLimit,
-  async (req, res, next) => {
-    try {
-      let bookingId: ObjectId | undefined;
-      let status: "returned" | "failed" | "review" =
-        "returned";
-
-      if (
-        typeof req.body?.val_id === "string" &&
-        req.body.val_id.trim()
-      ) {
-        const result = await processSSLCommerzNotification(
-          req.body,
-          "fail",
-        );
-
-        bookingId = result.bookingId;
-        status = getRedirectStatus(result.outcome);
-      } else {
-        bookingId = await recordUnverifiedNotification(
-          req,
-          "fail",
-        );
-      }
-
-      res.redirect(
-        303,
-        bookingRedirectUrl(bookingId, status),
-      );
-    } catch (error) {
-      next(error);
-    }
-  },
-);
-
-/**
- * Browser-facing cancel callback.
- *
- * A callback without val_id is not proof of cancellation.
- */
-sslCommerzWebhookRouter.post(
-  "/cancel",
-  webhookRateLimit,
-  async (req, res, next) => {
-    try {
-      let bookingId: ObjectId | undefined;
-      let status: "returned" | "failed" | "review" =
-        "returned";
-
-      if (
-        typeof req.body?.val_id === "string" &&
-        req.body.val_id.trim()
-      ) {
-        const result = await processSSLCommerzNotification(
-          req.body,
-          "cancel",
-        );
-
-        bookingId = result.bookingId;
-        status = getRedirectStatus(result.outcome);
-      } else {
-        bookingId = await recordUnverifiedNotification(
-          req,
-          "cancel",
-        );
-      }
-
-      res.redirect(
-        303,
-        bookingRedirectUrl(bookingId, status),
-      );
-    } catch (error) {
-      next(error);
-    }
-  },
-);
-
-/**
- * Server-to-server SSLCommerz IPN.
- *
- * Only a provider-validated response can change payment state.
- */
-sslCommerzWebhookRouter.post(
-  "/ipn",
-  webhookRateLimit,
-  async (req, res, next) => {
-    try {
-      if (
-        typeof req.body?.val_id === "string" &&
-        req.body.val_id.trim()
-      ) {
-        await processSSLCommerzNotification(
-          req.body,
-          "ipn",
-        );
-      } else {
-        await recordUnverifiedNotification(
-          req,
-          "ipn",
-        );
-      }
-
-      sendSuccess(res, {
-        received: true,
-      });
     } catch (error) {
       next(error);
     }

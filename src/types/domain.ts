@@ -1,4 +1,4 @@
-/** Confirmed business display and SSLCommerz settlement currency (BR-PLAT-001/002). */
+/** Confirmed business display and Stripe settlement currency (BR-PLAT-001/002). */
 export const BUSINESS_DISPLAY_CURRENCY = "BDT" as const;
 
 /** JSON string representation of a MongoDB `ObjectId` (`docs/07-api-documentation.md` 3.2). */

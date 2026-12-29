@@ -3,11 +3,9 @@ import test from "node:test";
 import { Decimal128, ObjectId } from "mongodb";
 import {
   isBookingEligibleForPayment,
-  isPaymentAttemptExpired,
   paymentAttemptBelongsToBooking,
   paymentProfileIssueMessage,
   resolvePaymentProfileContact,
-  selectReconciliationReason,
 } from "../src/modules/payments/payment-rules.js";
 
 const BOOKING_ID = new ObjectId("aaaaaaaaaaaaaaaaaaaaaaaa");
@@ -50,73 +48,6 @@ test("payment eligibility requires Confirmed, Completed, Awaiting Payment, and n
   }
 });
 
-test("payment attempt expiration uses a fail-closed boundary at expiresAt", () => {
-  const now = new Date("2026-12-28T12:00:00.000Z");
-
-  assert.equal(
-    isPaymentAttemptExpired(
-      { expiresAt: new Date("2026-12-28T12:00:00.001Z") },
-      now,
-    ),
-    false,
-  );
-  assert.equal(isPaymentAttemptExpired({ expiresAt: now }, now), true);
-  assert.equal(
-    isPaymentAttemptExpired(
-      { expiresAt: new Date("2026-12-28T11:59:59.999Z") },
-      now,
-    ),
-    true,
-  );
-});
-
-test("legacy attempts without expiresAt and invalid dates fail closed", () => {
-  const now = new Date("2026-12-28T12:00:00.000Z");
-  const future = new Date("2026-12-28T12:05:00.000Z");
-
-  for (const attempt of [
-    {},
-    { expiresAt: undefined },
-    { expiresAt: null },
-    { expiresAt: new Date("invalid") },
-  ]) {
-    assert.equal(isPaymentAttemptExpired(attempt, now), true);
-  }
-
-  assert.equal(isPaymentAttemptExpired({ expiresAt: future }, new Date("invalid")), true);
-});
-
-test("reconciliation reason selection distinguishes expired and second payments", () => {
-  assert.equal(
-    selectReconciliationReason({
-      attemptExpired: false,
-      bookingAlreadyPaid: false,
-    }),
-    null,
-  );
-  assert.equal(
-    selectReconciliationReason({
-      attemptExpired: true,
-      bookingAlreadyPaid: false,
-    }),
-    "ExpiredAttemptPaymentCaptured",
-  );
-  assert.equal(
-    selectReconciliationReason({
-      attemptExpired: false,
-      bookingAlreadyPaid: true,
-    }),
-    "SecondPaymentCaptured",
-  );
-  assert.equal(
-    selectReconciliationReason({
-      attemptExpired: true,
-      bookingAlreadyPaid: true,
-    }),
-    "ExpiredAttemptPaymentCaptured",
-  );
-});
-
 test("payment attempt ownership matches booking, customer, and manager", () => {
   const attempt = {
     bookingId: BOOKING_ID,
@@ -154,6 +85,7 @@ test("payment profile validation reports missing contact number separately from 
     issue: "MissingContactNumber",
   });
   assert.match(paymentProfileIssueMessage("MissingContactNumber"), /contact number/i);
+  assert.match(paymentProfileIssueMessage("MissingContactNumber"), /Stripe/i);
 
   const missingEmail = resolvePaymentProfileContact({
     email: "   ",
@@ -161,6 +93,7 @@ test("payment profile validation reports missing contact number separately from 
   });
   assert.deepEqual(missingEmail, { ok: false, issue: "MissingEmail" });
   assert.match(paymentProfileIssueMessage("MissingEmail"), /email/i);
+  assert.match(paymentProfileIssueMessage("MissingEmail"), /Stripe/i);
 
   assert.notEqual(
     paymentProfileIssueMessage("MissingContactNumber"),

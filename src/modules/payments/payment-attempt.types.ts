@@ -12,8 +12,16 @@ import type {
   PendingSerializedMoney,
 } from "../../types/domain.js";
 
-/** Selected MVP payment provider; BDT payments are processed only through SSLCommerz. */
-export const PAYMENT_PROVIDERS = ["SSLCommerz"] as const;
+/** Stripe is the only provider allowed for newly created payment attempts. */
+export const ACTIVE_PAYMENT_PROVIDER = "Stripe" as const;
+export type ActivePaymentProvider = typeof ACTIVE_PAYMENT_PROVIDER;
+
+/**
+ * Stored provider values.
+ * `"SSLCommerz"` is retained read-only so historical payment attempts remain
+ * readable; new attempts are always created with `"Stripe"`.
+ */
+export const PAYMENT_PROVIDERS = ["Stripe", "SSLCommerz"] as const;
 export type PaymentProvider = (typeof PAYMENT_PROVIDERS)[number];
 
 /**
@@ -49,7 +57,11 @@ export type PaymentVerificationEventDocument = Readonly<Record<string, unknown>>
  * Persistence schema for the `paymentAttempts` collection.
  *
  * `internalTransactionId` is the CaterPro-generated correlation ID sent to
- * SSLCommerz as `tran_id`. Provider-issued references are stored separately.
+ * Stripe as Checkout Session `client_reference_id` and metadata.
+ *
+ * Historical SSLCommerz records retain their original fields (for example
+ * `providerSessionId`, `providerTransactionId`, and `providerValidationId`)
+ * without conversion or deletion.
  */
 export interface PaymentAttemptDocument extends AuditTimestampsDocument {
   readonly internalTransactionId: string;
@@ -57,17 +69,24 @@ export interface PaymentAttemptDocument extends AuditTimestampsDocument {
   readonly customerId: ObjectId;
   readonly managerId: ObjectId;
   readonly amount: Decimal128;
-  /** Business and settlement currency; SSLCommerz payments are BDT only. */
+  /** Business and settlement currency; Stripe card payments are BDT only. */
   readonly currency: string;
   readonly provider: PaymentProvider;
-  /** SSLCommerz checkout session key returned by session creation. */
+  /** Stripe Checkout Session ID; legacy SSLCommerz checkout session key for old records. */
   readonly providerSessionId?: string;
-  /** Provider/bank transaction reference returned by SSLCommerz validation. */
+  /** Stripe PaymentIntent ID; legacy SSLCommerz provider transaction ID for old records. */
   readonly providerTransactionId?: string;
-  /** SSLCommerz `val_id` used for server-side transaction validation. */
+  /** Legacy SSLCommerz `val_id`; retained in storage for historical records only. */
   readonly providerValidationId?: string;
-  /** Conditional payment method display value when provided by SSLCommerz. */
+  /** Conditional payment method display value (for example `card`). */
   readonly paymentMethod?: string;
+  /**
+   * Hosted Checkout URL stored to make repeated safe initiation retries
+   * idempotent; never treated as proof of payment.
+   */
+  readonly checkoutUrl?: string;
+  /** Normalized HTTP `Idempotency-Key` used for payment-attempt initiation. */
+  readonly initiationIdempotencyKey?: string;
   readonly attemptStatus: PaymentAttemptStatus;
   readonly initiatedAt: Date;
   readonly verifiedAt?: Date;
@@ -111,7 +130,6 @@ export interface PaymentAttemptDto extends AuditTimestampsDto {
   readonly provider: PaymentProvider;
   readonly providerSessionId?: string;
   readonly providerTransactionId?: string;
-  readonly providerValidationId?: string;
   readonly paymentMethod?: string;
   readonly attemptStatus: PaymentAttemptStatus;
   readonly initiatedAt: IsoUtcDateString;

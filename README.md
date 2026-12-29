@@ -1,6 +1,6 @@
 # CaterPro — Server
 
-CaterPro is a catering marketplace that connects customers with approved catering businesses. This repository contains the CaterPro backend API: an Express 5 + TypeScript + MongoDB service that provides authentication and role-based access control, catalog management, booking and event lifecycle handling, SSLCommerz payment processing, in-app notifications, reviews, analytics aggregations, ImgBB category image upload, and the Gemini-powered CaterPro Assistant endpoint.
+CaterPro is a catering marketplace that connects customers with approved catering businesses. This repository contains the CaterPro backend API: an Express 5 + TypeScript + MongoDB service that provides authentication and role-based access control, catalog management, booking and event lifecycle handling, Stripe Checkout payment processing, in-app notifications, reviews, analytics aggregations, ImgBB category image upload, and the Gemini-powered CaterPro Assistant endpoint.
 
 > **Documentation scope:** This README documents the repository implementation and required configuration. It does not claim that production runtime behavior, hosting settings, external provider integrations, or deployed flows have been verified. Deployment configuration must be confirmed in the hosting/provider dashboards.
 
@@ -18,6 +18,7 @@ HTTP request
   -> Express app (src/app/app.ts)
      -> CORS (CLIENT_URL origin, credentials enabled)
      -> requestContext middleware
+     -> Stripe webhook POST /api/v1/webhooks/stripe (express.raw, mounted before express.json)
      -> Better Auth handler at /api/auth/* (mounted before express.json)
      -> express.json({ limit: "10mb" })
      -> /api/health (health router)
@@ -37,7 +38,7 @@ src/
   app/            Express app, root routes, /api/v1 router composition
   config/         Environment validation, MongoDB connection, indexes, collection names
   data/           Aggregation pipelines, transaction helper, pagination, BSON/error helpers
-  lib/            Better Auth configuration, SSLCommerz HTTP client
+  lib/            Better Auth configuration, Stripe server client
   middlewares/    Authentication, authorization, rate limiting, request context, errors
   modules/        Domain modules: ai, analytics, bookings, health, notifications,
                   packages, payments, reviews, shared, users
@@ -61,14 +62,15 @@ Actual dependencies from `package.json` (ESM project, `"type": "module"`):
 | `@better-auth/mongo-adapter` | ^1.7.31 | Better Auth MongoDB persistence adapter |
 | `jose` | ^6.3.1 | JWT verification/JWKS handling in Express middleware |
 | `@google/genai` | ^3.12.0 | Gemini client for CaterPro Assistant |
+| `stripe` | ^23.4.0 | Official Stripe Node.js SDK for Checkout Sessions and webhook signature verification |
 | `cors` | ^2.8.6 | CORS configuration for the configured Client origin |
 | `dotenv` | ^18.0.10 | Loads local `.env` into `process.env` |
 
-There is no payment-gateway SDK dependency; SSLCommerz is integrated through server-side HTTP calls in `src/lib/sslcommerz.ts`.
+Stripe is the only active payment provider and is integrated through the official SDK in `src/lib/stripe.ts`. Historical SSLCommerz payment attempts remain readable from MongoDB but no SSLCommerz SDK, callback, IPN, or initiation code is active.
 
 **Dev dependencies:** `typescript` ^5.9.3, `tsx` ^4.21.0, `eslint` ^10.0.0, `@eslint/js` ^10.0.1, `typescript-eslint` ^8.57.0, `globals` ^16.0.0, `@types/node` ^24.0.0, `@types/express` ^5.0.6, `@types/cors` ^2.8.19.
 
-**Engines:** `package.json` does not declare a Node.js `engines` range. Use a current Node.js LTS release compatible with the dependencies and native `fetch`/`FormData`/`AbortSignal` support. No Stripe dependency or Stripe integration is present.
+**Engines:** `package.json` does not declare a Node.js `engines` range. Use a current Node.js LTS release compatible with the dependencies and native `fetch`/`FormData`/`AbortSignal` support. Stripe SDK 23 requires Node.js 20 or newer.
 
 ## API modules and major responsibilities
 
@@ -83,7 +85,7 @@ All application endpoints are mounted under `/api/v1`; Better Auth is mounted at
 | **Customer self-service** `/api/v1/customers/me/*` | Customer dashboard metrics, profile get/update, own booking list, own payment-attempt list. |
 | **Manager self-service** `/api/v1/managers/me/*` | Manager dashboard metrics, profile/business profile get/update, own package CRUD (embedded menu items), own booking list, own payment-attempt list. |
 | **Bookings** `/api/v1/bookings` | Create booking requests; role-scoped booking list/detail; Customer pending-booking cancellation and own-booking issue reporting; Manager accept/reject decision; Manager event-progress transitions; booking-scoped payment attempts and reviews. |
-| **Payments** `/api/v1/payment-attempts`, `/api/v1/bookings/:bookingId/payment-attempts`, `/api/v1/webhooks/sslcommerz/*` | Payment attempt initiation (Customer), attempt detail, verification, role-scoped attempt lists for Customer/Manager/Admin, SSLCommerz success/fail/cancel/IPN webhook handling. |
+| **Payments** `/api/v1/payment-attempts`, `/api/v1/bookings/:bookingId/payment-attempts`, `/api/v1/webhooks/stripe` | Stripe Checkout Session initiation (Customer), attempt detail, role-scoped attempt lists for Customer/Manager/Admin, and signed Stripe webhook settlement for `checkout.session.completed`. |
 | **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, reported booking-issue list/detail filtering and append-only internal handling notes, review moderation and testimonial publish/unpublish, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
 | **Notifications** `/api/v1/notifications` | Customer-scoped in-app notification list and mark-as-read (own notifications only). |
 | **Manager access requests** `/api/v1/manager-access-requests` | Customer requests for Catering Manager access (status-only/empty request body; no self-approval). |
@@ -115,20 +117,23 @@ All application endpoints are mounted under `/api/v1`; Better Auth is mounted at
 - **Transactions:** payment settlement updates the payment attempt and booking atomically inside a MongoDB transaction using `withMongoTransaction(..., { requireTransaction: true })`. **A MongoDB deployment with replica-set transaction support is required for payment settlement.** On a standalone deployment that does not support transactions, payment settlement fails closed rather than settling non-transactionally.
 - **Data:** Better Auth collections and application collections live in the same `CaterPro` database. Do not commit connection strings or credentials; keep them in Server environment variables/host secrets.
 
-## SSLCommerz payment integration overview
+## Stripe payment integration overview
 
-- **Gateway/model:** SSLCommerz is the payment provider, BDT only. The model is full payment after service completion: no advance, partial, quotation, or negotiation payments are supported.
+- **Gateway/model:** Stripe Checkout is the only active payment provider, using Test Mode for local/development verification. The model is full payment after service completion: no advance, partial, quotation, or negotiation payments are supported. Initial Checkout Sessions allow card payments only, with BDT as the presentment currency.
 - **Eligibility:** a Customer can initiate payment only for their own booking when Booking Status is `Confirmed`, Event Progress is `Completed`, the booking payment outcome is `Awaiting Payment`, and no verified payment exists. The Customer profile must also have a contact number and the account an email before initiation.
-- **Attempts:** every initiation creates a separate payment attempt with a unique backend-generated internal transaction ID and an amount taken from the booking's immutable pricing snapshot (never from the browser).
-- **Checkout and verification:** the Customer is redirected to SSLCommerz hosted checkout. Browser success/fail/cancel callbacks and server-to-server IPN are untrusted inputs; settlement occurs only after direct server-side validation with SSLCommerz (`val_id`), including exact correlation checks (`tran_id`, booking reference, amount, BDT) and provider status/risk checks. Risk-review results are not settled as paid.
-- **Settlement and idempotency:** verified payment settlement marks the attempt `Paid` and the booking `Paid` atomically in a MongoDB transaction. Duplicate callbacks/IPN/verification calls for an already-settled attempt/booking do not create a second successful payment. Managers and Admins have no endpoint to mark payments as Paid manually; only backend verification changes payment state.
+- **Attempts and initiation:** a booking can have at most one active `Pending` Stripe attempt/session at a time. Initiation reuses the existing `Pending` Stripe attempt (and its stored Checkout URL) where possible; a partial unique MongoDB index on `{ bookingId, provider, attemptStatus }` where `provider: "Stripe"` and `attemptStatus: "Pending"` prevents concurrent duplicate pending attempts. Each new attempt has a unique backend-generated internal transaction ID and an amount taken from the booking's immutable pricing snapshot (never from the browser). BDT is converted to exact Stripe minor units (poisha) using integer arithmetic. The server creates a Stripe Checkout Session in `mode: "payment"` with card-only payment methods, stores the Checkout Session ID and hosted URL, and uses Stripe API idempotency per attempt. `Idempotency-Key` requests are persisted on the attempt with a unique index.
+- **Return URL validation:** success/cancel return URLs are validated **before** creating a `Pending` attempt. HTTPS is required in production and for all non-local origins. HTTP localhost/loopback return URLs are allowed only when `NODE_ENV !== "production"` and a Stripe Test Mode secret key (`sk_test_`/`rk_test_`) is configured.
+- **Webhook verification:** `POST /api/v1/webhooks/stripe` is mounted with `express.raw()` before global `express.json()`. The endpoint verifies the `Stripe-Signature` header against the raw request body using `STRIPE_WEBHOOK_SECRET`; missing or invalid signatures return `400` without state changes. Success/cancel return URLs are never treated as payment proof.
+- **Correlation and settlement:** only `checkout.session.completed` is handled initially. A session is settled only when Stripe reports `payment_status: "paid"`, `mode: "payment"`, card payment method, exact session/internal/booking/customer/manager metadata correlation, exact BDT currency, and exact amount matching the booking snapshot. Settlement marks the attempt `Paid` and the booking `Paid` atomically in a MongoDB transaction. Managers and Admins have no endpoint to mark payments as Paid manually. Post-commit notification creation is best-effort with sanitized logging; notification failure does not cause an already-settled event to be retried as unprocessed.
+- **Idempotency:** `stripeWebhookEvents.eventId` has a unique index. Duplicate or concurrent deliveries return an idempotent response without a second payment or notification. `paymentAttempts.internalTransactionId` is unique; the partial unique index on `paymentAttempts.bookingId` where `attemptStatus: "Paid"` prevents more than one `Paid` attempt per booking; the partial unique index on `{ bookingId, provider, attemptStatus }` prevents more than one active `Pending` Stripe attempt per booking.
 - **Statuses:** payment attempts use `Pending`, `Paid`, `Failed`, and `Refunded` as status values (display/monitoring filters include `Refunded` where supported). `Refunded` as a display/tracking value does not imply a refund workflow exists.
+- **Historical SSLCommerz records:** historical attempts with `provider: "SSLCommerz"` remain readable through Customer, Manager, and Admin payment-attempt APIs and dashboards. Their stored fields are not converted, migrated, or deleted; no active SSLCommerz initiation, callback, IPN, verification, or configuration remains.
 
 ### Payment policy — important limitations
 
 - **Automatic refunds are NOT implemented.** There is no automatic refund logic, refund initiation endpoint, approval workflow, or refund processing action.
 - **Refund workflows are pending business rules** (eligibility, authority, approval, processing). Do not assume refunds can be issued through the API or dashboards.
-- **Late/second captured payment reconciliation and payment-attempt expiry are not implemented in the production payment flow.** Duplicate settlement is blocked, but unresolved reconciliation cases, Admin manual-review workflows, and expiry enforcement must not be assumed to exist. Any such workflow requires an explicitly approved business rule before implementation; do not infer expiry or refund semantics from helper code or tests.
+- **Late/second captured payment reconciliation and payment-attempt expiry are not implemented in the production payment flow.** Duplicate settlement is blocked, but Stripe `checkout.session.expired`, async payment failure/success events, disputes, late-capture reconciliation, Admin manual-review workflows, and expiry enforcement require explicitly approved business rules before implementation. Do not infer expiry, async-payment, or refund semantics from tests or field names.
 
 ## Gemini AI integration overview
 
@@ -151,7 +156,7 @@ All application endpoints are mounted under `/api/v1`; Better Auth is mounted at
 
 - A current Node.js LTS release with npm (the repository does not pin an `engines` range).
 - A MongoDB deployment reachable from the Server; use a replica-set-capable deployment to exercise payment settlement transactions.
-- Optional external accounts/keys for Google OAuth, SSLCommerz, Gemini, and ImgBB.
+- Optional external accounts/keys for Google OAuth, Stripe Test Mode, Gemini, and ImgBB.
 
 **Setup**
 
@@ -188,7 +193,7 @@ npm test
 npm run build
 ```
 
-The current tests are fast unit/rule-level suites (pure helper validation, booking/payment rules, AI grounding/security, correlation/amount checks, profile/catalog/user rules). They do not replace end-to-end API/DB/deployment verification.
+The current tests are fast unit/rule-level suites (pure helper validation, booking/payment rules, Stripe amount/correlation/signature checks, webhook idempotency/rollback simulation, historical record readability, AI grounding/security, profile/catalog/user rules). They do not replace live Stripe Test Mode API/webhook delivery, MongoDB-backed integration tests, or deployment verification.
 
 ## Environment variables (names and descriptions only)
 
@@ -198,16 +203,14 @@ Only variable names and purposes are listed. No values or credential material ar
 |---|---|---|
 | `PORT` | Optional | HTTP port; defaults to `5000`. Must be an integer from 1 to 65535 when provided. |
 | `MONGODB_URI` | Required | MongoDB connection string. Application database name is fixed to `CaterPro`. |
-| `NODE_ENV` | Optional / currently unused by env loader | Present in `.env.example`; `src/config/env.ts` does not read it. Standard runtime variable; may be set by the hosting platform. |
+| `NODE_ENV` | Optional | Read by `src/config/env.ts`; defaults to `development` when omitted. When set to `production`, HTTP localhost Stripe return URLs are rejected even in Test Mode. |
 | `BETTER_AUTH_SECRET` | Required | Better Auth secret; must be at least 32 characters. |
 | `BETTER_AUTH_URL` | Required | Public Server origin; used as JWT issuer/audience and direct JWKS origin. |
 | `CLIENT_URL` | Required | Public Client origin; used for Better Auth base URL/trusted origins, CORS, and payment redirect URLs. |
 | `GOOGLE_CLIENT_ID` | Optional | Google OAuth client ID; enables Google sign-in/sign-up when paired with the secret. |
 | `GOOGLE_CLIENT_SECRET` | Optional | Google OAuth client secret. |
-| `SSLCOMMERZ_STORE_ID` | Optional (required for payments) | SSLCommerz store identifier. |
-| `SSLCOMMERZ_STORE_PASSWORD` | Optional (required for payments) | SSLCommerz store password. |
-| `SSLCOMMERZ_IS_LIVE` | Optional | `false` (default, sandbox) or `true` (live) SSLCommerz mode. |
-| `SSLCOMMERZ_CALLBACK_BASE_URL` | Optional (recommended for live) | Public HTTPS Server origin SSLCommerz can reach for callbacks/IPN; defaults to `BETTER_AUTH_URL` when omitted. Must not be localhost for live payments and must point at the Server origin, not the Client proxy. |
+| `STRIPE_SECRET_KEY` | Optional (required for payments) | Stripe Test Mode server-side secret key only (`sk_test_...` or restricted `rk_test_...`). Live key prefixes (`sk_live_`, `rk_live_`) are rejected by environment validation in this phase. Optional at startup; payment endpoints fail safely when absent. |
+| `STRIPE_WEBHOOK_SECRET` | Optional (required for webhooks) | Stripe webhook signing secret (`whsec_...`) for `POST /api/v1/webhooks/stripe`; verify it matches the deployed endpoint in Stripe Dashboard. Optional at startup. |
 | `GEMINI_API_KEY` | Optional | Gemini API key for CaterPro Assistant; server-side only. Endpoint returns a safe configuration error when absent. |
 | `IMGBB_API_KEY` | Required for category image uploads | ImgBB API key used by the Admin category image upload endpoint; server-side only. Upload returns `503` when absent. |
 
@@ -226,17 +229,24 @@ Only variable names and purposes are listed. No values or credential material ar
 
 Verify all names below in the Render dashboard; values belong in host secrets/environment settings, never in the repository:
 
-`PORT`, `MONGODB_URI`, `NODE_ENV`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CLIENT_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`, `SSLCOMMERZ_CALLBACK_BASE_URL`, `GEMINI_API_KEY`, and `IMGBB_API_KEY`.
+`PORT`, `MONGODB_URI`, `NODE_ENV`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CLIENT_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, and `IMGBB_API_KEY`.
 
-See the environment-variable table above for each variable's purpose and required/optional status. `NODE_ENV` is currently not consumed by the Server environment loader. Use a MongoDB deployment with replica-set support for payment transactions.
+See the environment-variable table above for each variable's purpose and required/optional status. `NODE_ENV` is consumed by the Server environment loader for return-URL safety (`production` requires HTTPS). Use a MongoDB deployment with replica-set support for payment transactions.
 
 ### Expected URL relationships
 
 - `NEXT_PUBLIC_API_URL` (Client/Vercel) and `CLIENT_URL` (Server) must both equal the public **Client** origin.
 - `API_PROXY_TARGET` (Client/Vercel) and `BETTER_AUTH_URL` (Server) must both equal the public **Server** origin (Render).
-- `SSLCOMMERZ_CALLBACK_BASE_URL` (Server) must be the public **Server** origin (HTTPS reachable by SSLCommerz), not the Client proxy origin.
+- Stripe webhook endpoint to configure in Stripe Dashboard: `POST https://caterpro-server-6nlg.onrender.com/api/v1/webhooks/stripe` (public HTTPS **Server** origin, not the Client proxy). Configure the Render `STRIPE_WEBHOOK_SECRET` from the matching Stripe webhook endpoint signing secret. Confirm the exact production URL and webhook secret in the hosting/Stripe dashboards before enabling live traffic; the URL above is the documented target, not runtime verification.
 - Client browser traffic stays same-origin at the Client `/api/*` proxy so Better Auth cookies remain first-party; the Server CORS/trusted-origin configuration uses `CLIENT_URL`.
 - Verify that `API_PROXY_TARGET` is present in the Client build/runtime environment; when absent it defaults to a localhost origin, which will break server-rendered catalog fetches in a hosted deployment.
+
+### Local Stripe Test Mode webhook testing (documentation only; not live-verified)
+
+1. Use Stripe Test Mode keys in `Server/.env` locally (`sk_test_...`/`rk_test_...` and the matching `whsec_...`); never commit them. Keep `NODE_ENV` unset/`development` locally so `http://localhost:3000` return URLs are accepted only for localhost and Test Mode.
+2. Start the API locally and expose the local Server port to Stripe CLI (for example, Stripe CLI `listen --forward-to localhost:5000/api/v1/webhooks/stripe`) or use the Stripe Dashboard test webhook with the deployed HTTPS endpoint.
+3. Trigger `checkout.session.completed` in Test Mode only. The endpoint requires the raw request body and a valid `Stripe-Signature`; missing/invalid signatures return `400`.
+4. Verify an unpaid completed session is not settled, a paid completed session settles once, duplicate deliveries return an idempotent response without duplicate payment/notification, and a repeated initiation for the same booking reuses the existing active `Pending` Checkout Session. No real-money transaction is part of these instructions.
 
 ## Package availability and visibility
 
@@ -273,7 +283,7 @@ See the environment-variable table above for each variable's purpose and require
 ### Operational notes
 
 - **MongoDB transactions:** payment settlement requires replica-set transaction support and fails closed otherwise. Do not point production at a standalone MongoDB if payment settlement must work.
-- **Secrets:** keep all credentials in server-side environment variables; `GEMINI_API_KEY`, `IMGBB_API_KEY`, `SSLCOMMERZ_*`, `MONGODB_URI`, and `BETTER_AUTH_SECRET` must never be exposed to the browser or committed. `.env` files are ignored by Git.
+- **Secrets:** keep all credentials in server-side environment variables; `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `GEMINI_API_KEY`, `IMGBB_API_KEY`, `MONGODB_URI`, and `BETTER_AUTH_SECRET` must never be exposed to the browser or committed. `.env` files are ignored by Git.
 - **CORS/origins:** Server CORS and Better Auth trusted origin are constrained to `CLIENT_URL`; a mismatched Client origin breaks browser auth/API requests.
 - **Rate limiting:** current rate limiting is in-memory per process (auth 60 requests/15 min, AI 20 requests/min, payment initiation 20 requests/5 min, webhooks 120 requests/min). Production limits remain pending; multi-instance deployments require a shared rate-limit store to be effective consistently.
 - **Request size:** JSON body limit is 10 MB to support category image data-URL uploads for files up to 5 MB decoded (base64 inflates payload size).

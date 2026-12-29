@@ -170,6 +170,33 @@ export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
     },
   },
   {
+    collection: COLLECTIONS.paymentAttempts,
+    name: "paymentAttempts_customerId_bookingId_initiationIdempotencyKey_unique",
+    key: { customerId: 1, bookingId: 1, initiationIdempotencyKey: 1 },
+    options: {
+      unique: true,
+      partialFilterExpression: { initiationIdempotencyKey: { $exists: true } },
+    },
+  },
+  {
+    collection: COLLECTIONS.paymentAttempts,
+    name: "paymentAttempts_bookingId_stripe_pending_unique",
+    key: { bookingId: 1, provider: 1, attemptStatus: 1 },
+    options: {
+      unique: true,
+      partialFilterExpression: {
+        provider: "Stripe",
+        attemptStatus: "Pending",
+      },
+    },
+  },
+  {
+    collection: COLLECTIONS.stripeWebhookEvents,
+    name: "stripeWebhookEvents_eventId_unique",
+    key: { eventId: 1 },
+    options: { unique: true },
+  },
+  {
     collection: COLLECTIONS.reviews,
     name: "reviews_bookingId_unique",
     key: { bookingId: 1 },

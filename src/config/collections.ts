@@ -6,6 +6,7 @@ export const COLLECTIONS = {
   bookings: "bookings",
   bookingIssues: "bookingIssues",
   paymentAttempts: "paymentAttempts",
+  stripeWebhookEvents: "stripeWebhookEvents",
   reviews: "reviews",
   testimonials: "testimonials",
   notifications: "notifications",

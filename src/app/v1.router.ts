@@ -1,4 +1,4 @@
-import express, { Router } from "express";
+import { Router } from "express";
 import {
   adminDashboardRouter,
   customerDashboardRouter,
@@ -24,7 +24,6 @@ import {
   customerPaymentAttemptsRouter,
   managerPaymentAttemptsRouter,
   paymentAttemptsRouter,
-  sslCommerzWebhookRouter,
 } from "../modules/payments/payment.routes.js";
 import { notificationsRouter } from "../modules/notifications/notification.routes.js";
 import { bookingReviewsRouter } from "../modules/reviews/review.routes.js";
@@ -39,8 +38,8 @@ import { customerProfileRouter, managerProfileRouter } from "../modules/users/pr
 
 export const v1Router = Router();
 
-// SSLCommerz callbacks use form-encoded POST bodies and no user JWT.
-v1Router.use("/webhooks/sslcommerz", express.urlencoded({ extended: false }), sslCommerzWebhookRouter);
+// The Stripe webhook is mounted in app.ts before express.json() so signature
+// verification receives the raw request body.
 
 // Public catalog endpoints are mounted without requireAuth.
 v1Router.use("/categories", categoryRouter);

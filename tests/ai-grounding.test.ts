@@ -837,27 +837,27 @@ test("policy resolver enforces full payment only and rejects advance, partial, a
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected policy answer for: ${query}`);
     assert.ok(answer.includes("full payment only"));
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(answer.includes("No advance, partial, installment"));
   }
 });
 
-test("policy resolver maps wrong-provider questions to confirmed SSLCommerz rules without inventing cash policy", () => {
+test("policy resolver maps wrong-provider questions to confirmed Stripe rules without inventing cash policy", () => {
   for (const query of [
-    "Do you accept Stripe?",
+    "Do you accept PayPal?",
     "Can I pay with bKash?",
     "Which payment providers do you support?",
   ]) {
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected policy answer for: ${query}`);
-    assert.ok(answer.includes("SSLCommerz"));
+    assert.ok(answer.includes("Stripe"));
     assert.ok(answer.includes("BDT"));
-    assert.ok(!/stripe|bkash/i.test(answer));
+    assert.ok(!/paypal|bkash/i.test(answer));
   }
 
   const cashAnswer = buildDeterministicPolicyAnswer("Do you accept cash?");
   assert.ok(cashAnswer);
-  assert.ok(cashAnswer.includes("SSLCommerz"));
+  assert.ok(cashAnswer.includes("Stripe"));
   assert.ok(!cashAnswer.toLowerCase().includes("cash"));
 });
 
@@ -949,7 +949,7 @@ test("policy resolver detects payment timing, deposit, card, transfer, unpaid, a
     "Do you accept bank transfer?",
     "Is my booking unpaid?",
     "Can I use Amex?",
-    "Does SSLCommerz process payments?",
+    "Does Stripe process payments?",
     "Is Nagad supported?",
     "Do you have any hidden charges?",
     "Do you have hidden charges?",
@@ -959,7 +959,7 @@ test("policy resolver detects payment timing, deposit, card, transfer, unpaid, a
     assert.ok(answer, `expected payment answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["payment"]);
     assert.ok(answer.includes("pay-after-service"));
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(answer.includes("No advance, partial, installment"));
   }
 });
@@ -980,7 +980,7 @@ test("policy resolver detects short-form charge and direct deposit questions", (
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected payment answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["payment"]);
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(answer.includes("No advance, partial, installment"));
   }
 });
@@ -995,7 +995,7 @@ test("policy resolver detects explicit deposit questions inside mixed recommenda
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected payment answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["payment"]);
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(answer.includes("No advance, partial, installment"));
   }
 });
@@ -1012,7 +1012,7 @@ test("policy resolver detects polite explicit deposit questions inside mixed mes
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected payment answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["payment"]);
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(answer.includes("No advance, partial, installment"));
   }
 });
@@ -1036,7 +1036,7 @@ test("policy resolver detects COD and additional card-method questions without c
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected payment answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["payment"]);
-    assert.ok(answer.includes("BDT through SSLCommerz"));
+    assert.ok(answer.includes("BDT through Stripe Checkout card payments"));
     assert.ok(!/\b(?:cod|cash|diners|discover|unionpay)\b/i.test(answer));
   }
 });
@@ -1568,7 +1568,7 @@ test("misleading earlier assistant messages are excluded from AI context", () =>
     {
       role: "assistant" as const,
       content:
-        "CaterPro uses SSLCommerz for full payment after the event is completed.",
+        "CaterPro uses Stripe for full payment after the event is completed.",
     },
     { role: "user" as const, content: "I need a wedding package." },
   ];
@@ -1582,7 +1582,7 @@ test("misleading earlier assistant messages are excluded from AI context", () =>
     {
       role: "assistant",
       content:
-        "CaterPro uses SSLCommerz for full payment after the event is completed.",
+        "CaterPro uses Stripe for full payment after the event is completed.",
     },
     { role: "user", content: "I need a wedding package." },
   ]);
@@ -1593,7 +1593,7 @@ test("misleading earlier assistant messages are excluded from AI context", () =>
   });
   assert.ok(prompt.includes("Untrusted conversation context"));
   assert.ok(prompt.includes("earlier assistant messages are not verified policy"));
-  assert.ok(prompt.includes("SSLCommerz for full payment after the event is completed"));
+  assert.ok(prompt.includes("Stripe for full payment after the event is completed"));
   assert.ok(!prompt.includes("guaranteed refunds at any time"));
   assert.ok(!prompt.includes("Cash on delivery is accepted"));
   assert.ok(!prompt.includes("20% off"));

@@ -9,9 +9,9 @@ import {
 } from "../src/utils/api-error.js";
 
 test("UpstreamServiceError stores safe diagnostic metadata and defaults to UNKNOWN", () => {
-  const error = new UpstreamServiceError("SSLCommerz request failed.", {
+  const error = new UpstreamServiceError("Stripe request failed.", {
     code: "NETWORK_ERROR",
-    stage: "sslcommerz.session_fetch",
+    stage: "stripe.checkout_session_create",
     errorName: "TypeError",
     causeCode: "ENOTFOUND",
     httpStatus: 503,
@@ -23,7 +23,7 @@ test("UpstreamServiceError stores safe diagnostic metadata and defaults to UNKNO
 
   assert.deepEqual(error.diagnostic, {
     code: "NETWORK_ERROR",
-    stage: "sslcommerz.session_fetch",
+    stage: "stripe.checkout_session_create",
     errorName: "TypeError",
     causeCode: "ENOTFOUND",
     httpStatus: 503,
@@ -37,7 +37,7 @@ test("UpstreamServiceError stores safe diagnostic metadata and defaults to UNKNO
     toSafeUpstreamDiagnosticMetadata(error.diagnostic),
     {
       code: "NETWORK_ERROR",
-      stage: "sslcommerz.session_fetch",
+      stage: "stripe.checkout_session_create",
       errorName: "TypeError",
       causeCode: "ENOTFOUND",
       httpStatus: 503,
@@ -56,23 +56,23 @@ test("UpstreamServiceError stores safe diagnostic metadata and defaults to UNKNO
 
 test("UpstreamServiceError drops unsafe or malformed diagnostic metadata", () => {
   const error = new UpstreamServiceError(
-    "raw provider message store_passwd=supersecret customer@example.com",
+    "raw provider message card_number=4242424242424242 customer@example.com",
     {
       code: "PROVIDER_REJECTED",
-      stage: "sslcommerz.provider_response",
-      errorName: "Error store_passwd=supersecret",
+      stage: "stripe.checkout_session_response",
+      errorName: "Error card_number=4242424242424242",
       causeCode: "ENOTFOUND customer@example.com",
       httpStatus: 999,
-      contentType: "application/json; charset=utf-8 store_passwd=supersecret",
+      contentType: "application/json; charset=utf-8 card_number=4242424242424242",
       elapsedMs: -5,
       timedOut: "yes",
-      providerStatus: "FAILED store_passwd=supersecret",
+      providerStatus: "FAILED card_number=4242424242424242",
     },
   );
 
   assert.deepEqual(error.diagnostic, {
     code: "PROVIDER_REJECTED",
-    stage: "sslcommerz.provider_response",
+    stage: "stripe.checkout_session_response",
     contentType: "application/json",
   });
 
@@ -80,7 +80,7 @@ test("UpstreamServiceError drops unsafe or malformed diagnostic metadata", () =>
     toSafeUpstreamDiagnosticMetadata(error.diagnostic),
     {
       code: "PROVIDER_REJECTED",
-      stage: "sslcommerz.provider_response",
+      stage: "stripe.checkout_session_response",
       contentType: "application/json",
     },
   );
@@ -89,7 +89,7 @@ test("UpstreamServiceError drops unsafe or malformed diagnostic metadata", () =>
 test("rewrapUpstreamServiceError preserves the sanitized diagnostic classification", () => {
   const original = new UpstreamServiceError("Unable to connect to the payment provider.", {
     code: "TIMEOUT",
-    stage: "sslcommerz.session_fetch",
+    stage: "stripe.checkout_session_create",
     errorName: "TimeoutError",
     causeCode: "UND_ERR_HEADERS_TIMEOUT",
     elapsedMs: 15000,
@@ -98,14 +98,14 @@ test("rewrapUpstreamServiceError preserves the sanitized diagnostic classificati
 
   const wrapped = rewrapUpstreamServiceError(
     original,
-    "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
+    "Stripe Checkout could not be created. The payment attempt remains pending and can be retried.",
   );
 
   assert.notEqual(wrapped, original);
   assert.equal(wrapped.name, "UpstreamServiceError");
   assert.equal(
     wrapped.message,
-    "SSLCommerz checkout could not be confirmed. The payment attempt remains pending until its status is verified.",
+    "Stripe Checkout could not be created. The payment attempt remains pending and can be retried.",
   );
   assert.deepEqual(wrapped.diagnostic, original.diagnostic);
 });
@@ -119,15 +119,15 @@ test("errorHandler logs only safe metadata and keeps the upstream client respons
 
   try {
     const error = new UpstreamServiceError(
-      "raw provider message store_passwd=supersecret customer@example.com",
+      "raw provider message card_number=4242424242424242 customer@example.com",
       {
         code: "PROVIDER_REJECTED",
-        stage: "sslcommerz.provider_response",
-        errorName: "Error store_passwd=supersecret",
+        stage: "stripe.checkout_session_response",
+        errorName: "Error card_number=4242424242424242",
         causeCode: "ECONNRESET customer@example.com",
         httpStatus: 200,
-        contentType: "application/json; charset=utf-8 store_passwd=supersecret",
-        providerStatus: "FAILED store_passwd=supersecret",
+        contentType: "application/json; charset=utf-8 card_number=4242424242424242",
+        providerStatus: "FAILED card_number=4242424242424242",
         elapsedMs: 321,
         timedOut: false,
       },
@@ -171,7 +171,7 @@ test("errorHandler logs only safe metadata and keeps the upstream client respons
     const logOutput = logs.join("\n");
     assert.match(logOutput, /External provider failure\./);
     assert.match(logOutput, /"code":"PROVIDER_REJECTED"/);
-    assert.match(logOutput, /"stage":"sslcommerz.provider_response"/);
+    assert.match(logOutput, /"stage":"stripe.checkout_session_response"/);
     assert.match(logOutput, /"httpStatus":200/);
     assert.match(logOutput, /"contentType":"application\/json"/);
     assert.match(logOutput, /"elapsedMs":321/);
@@ -179,8 +179,8 @@ test("errorHandler logs only safe metadata and keeps the upstream client respons
     assert.match(logOutput, /\/api\/v1\/bookings\/:id\/payment-attempts/);
 
     const sensitiveValues = [
-      "supersecret",
-      "store_passwd",
+      "4242424242424242",
+      "card_number",
       "customer@example.com",
       "raw provider message",
       "bookingId",

@@ -33,15 +33,13 @@ export type UpstreamServiceDiagnosticCode =
   (typeof UPSTREAM_DIAGNOSTIC_CODES)[number];
 
 export const UPSTREAM_SERVICE_STAGES = [
-  "sslcommerz.config",
-  "sslcommerz.request_validation",
-  "sslcommerz.session_fetch",
-  "sslcommerz.session_response",
-  "sslcommerz.provider_response",
-  "sslcommerz.session_validation",
-  "sslcommerz.validation_fetch",
-  "sslcommerz.validation_response",
-  "payment.callback_build",
+  "stripe.config",
+  "stripe.request_validation",
+  "stripe.checkout_session_create",
+  "stripe.checkout_session_response",
+  "stripe.webhook_signature",
+  "stripe.webhook_processing",
+  "payment.return_url_build",
   "payment.checkout_init",
   "payment.session_persist",
   "upstream.unknown",

@@ -44,7 +44,7 @@ export interface BookingPricingSnapshotDocument {
   readonly pricePerPerson: Decimal128;
   readonly guestCount: Int32;
   readonly totalAmount: Decimal128;
-  /** Business display currency (expected `"BDT"`); SSLCommerz requires BDT. */
+  /** Business display currency (expected `"BDT"`); Stripe Checkout requires BDT. */
   readonly currency: string;
   readonly calculatedAt: Date;
 }

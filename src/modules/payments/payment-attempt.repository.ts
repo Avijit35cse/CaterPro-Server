@@ -7,12 +7,13 @@ import type {
   MongoUpdate,
 } from "../../data/mongo-types.js";
 import type { MongoPaginationOptions } from "../../data/pagination.js";
-import type {
-  PaymentAttemptDocument,
-  PaymentAttemptInsertDocument,
-  PaymentVerificationDocument,
-  PaymentVerificationEventDocument,
-  StoredPaymentAttemptDocument,
+import {
+  ACTIVE_PAYMENT_PROVIDER,
+  type PaymentAttemptDocument,
+  type PaymentAttemptInsertDocument,
+  type PaymentVerificationDocument,
+  type PaymentVerificationEventDocument,
+  type StoredPaymentAttemptDocument,
 } from "./payment-attempt.types.js";
 
 export interface PaymentAttemptRepoDeps {
@@ -31,15 +32,7 @@ export interface MarkPendingPaymentAttemptPaidUpdate {
   readonly verification?: PaymentVerificationDocument;
   readonly providerTransactionId?: string;
   readonly providerSessionId?: string;
-  readonly providerValidationId?: string;
   readonly paymentMethod?: string;
-  readonly verificationEvent?: PaymentVerificationEventDocument;
-}
-
-export interface MarkPendingPaymentAttemptFailedUpdate {
-  readonly failedAt: Date;
-  readonly updatedAt: Date;
-  readonly verification?: PaymentVerificationDocument;
   readonly verificationEvent?: PaymentVerificationEventDocument;
 }
 
@@ -88,13 +81,43 @@ export async function findPaymentAttemptByInternalTransactionId(
   return collection.findOne({ internalTransactionId }, withSession(deps));
 }
 
-export async function findPaymentAttemptByProviderValidationId(
-  providerValidationId: string,
+export async function findPaymentAttemptByProviderSessionId(
+  providerSessionId: string,
   deps?: PaymentAttemptRepoDeps,
 ): Promise<StoredPaymentAttemptDocument | null> {
   const collection = await getPaymentAttemptsCollection();
 
-  return collection.findOne({ providerValidationId }, withSession(deps));
+  return collection.findOne({ providerSessionId }, withSession(deps));
+}
+
+export async function findPaymentAttemptByIdempotencyKey(
+  customerId: ObjectId,
+  bookingId: ObjectId,
+  initiationIdempotencyKey: string,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+
+  return collection.findOne(
+    { customerId, bookingId, initiationIdempotencyKey },
+    withSession(deps),
+  );
+}
+
+export async function findPendingStripePaymentAttemptByBookingId(
+  bookingId: ObjectId,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+
+  return collection.findOne(
+    {
+      bookingId,
+      provider: ACTIVE_PAYMENT_PROVIDER,
+      attemptStatus: "Pending",
+    },
+    withSession(deps),
+  );
 }
 
 export async function findPaymentAttemptByIdForCustomer(
@@ -120,10 +143,11 @@ export async function findPaymentAttemptByIdForManager(
   return collection.findOne({ _id: attemptId, managerId }, withSession(deps));
 }
 
-/** Stores the SSLCommerz session key returned when checkout is created. */
-export async function setProviderSessionIdById(
+/** Stores the Stripe Checkout Session ID, hosted Checkout URL, and update time. */
+export async function setProviderCheckoutSessionById(
   attemptId: ObjectId,
   providerSessionId: string,
+  checkoutUrl: string,
   updatedAt: Date,
   deps?: PaymentAttemptRepoDeps,
 ): Promise<StoredPaymentAttemptDocument | null> {
@@ -131,45 +155,7 @@ export async function setProviderSessionIdById(
 
   return collection.findOneAndUpdate(
     { _id: attemptId, attemptStatus: "Pending" },
-    { $set: { providerSessionId, updatedAt } },
-    {
-      ...withSession(deps),
-      returnDocument: "after",
-    },
-  );
-}
-
-/** Records the SSLCommerz `val_id` supplied by a callback/IPN before validation. */
-export async function setProviderValidationIdById(
-  attemptId: ObjectId,
-  providerValidationId: string,
-  updatedAt: Date,
-  deps?: PaymentAttemptRepoDeps,
-): Promise<StoredPaymentAttemptDocument | null> {
-  const collection = await getPaymentAttemptsCollection();
-
-  return collection.findOneAndUpdate(
-    { _id: attemptId, attemptStatus: "Pending" },
-    { $set: { providerValidationId, updatedAt } },
-    {
-      ...withSession(deps),
-      returnDocument: "after",
-    },
-  );
-}
-
-/** Appends an audit event without changing a Pending attempt's status. */
-export async function appendPendingPaymentAttemptEventById(
-  attemptId: ObjectId,
-  event: PaymentVerificationEventDocument,
-  updatedAt: Date,
-  deps?: PaymentAttemptRepoDeps,
-): Promise<StoredPaymentAttemptDocument | null> {
-  const collection = await getPaymentAttemptsCollection();
-
-  return collection.findOneAndUpdate(
-    { _id: attemptId, attemptStatus: "Pending" },
-    { $push: { verificationEvents: event }, $set: { updatedAt } },
+    { $set: { providerSessionId, checkoutUrl, updatedAt } },
     {
       ...withSession(deps),
       returnDocument: "after",
@@ -222,41 +208,8 @@ export async function markPendingPaymentAttemptPaidById(
       ...(update.providerSessionId !== undefined
         ? { providerSessionId: update.providerSessionId }
         : {}),
-      ...(update.providerValidationId !== undefined
-        ? { providerValidationId: update.providerValidationId }
-        : {}),
       ...(update.paymentMethod !== undefined
         ? { paymentMethod: update.paymentMethod }
-        : {}),
-    },
-    ...(update.verificationEvent !== undefined
-      ? { $push: { verificationEvents: update.verificationEvent } }
-      : {}),
-  };
-
-  return collection.findOneAndUpdate(
-    { _id: attemptId, attemptStatus: "Pending" },
-    updateDocument,
-    {
-      ...withSession(deps),
-      returnDocument: "after",
-    },
-  );
-}
-
-export async function markPendingPaymentAttemptFailedById(
-  attemptId: ObjectId,
-  update: MarkPendingPaymentAttemptFailedUpdate,
-  deps?: PaymentAttemptRepoDeps,
-): Promise<StoredPaymentAttemptDocument | null> {
-  const collection = await getPaymentAttemptsCollection();
-  const updateDocument: MongoUpdate<PaymentAttemptDocument> = {
-    $set: {
-      attemptStatus: "Failed",
-      failedAt: update.failedAt,
-      updatedAt: update.updatedAt,
-      ...(update.verification !== undefined
-        ? { verification: update.verification }
         : {}),
     },
     ...(update.verificationEvent !== undefined

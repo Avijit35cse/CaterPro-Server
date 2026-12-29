@@ -61,9 +61,9 @@ export const PLATFORM_FAQ_FACTS = Object.freeze([
   "The backend calculates the booking total as the package price per person at booking time multiplied by guest count and stores that pricing snapshot permanently. Later package price changes do not change an existing booking total.",
   "The Catering Manager accepts or rejects a Pending booking request. An accepted booking becomes Confirmed with Event Progress Not Started, then advances Preparation, In Progress, Completed in that order.",
   "A Customer may cancel only their own Pending booking. Confirmed-booking cancellation is not supported in MVP, and no confirmed-booking cancellation, refund, penalty, or rescheduling policy is defined.",
-  "Payment follows a pay-after-service model: full payment only, in BDT through SSLCommerz, and only after Booking Status is Confirmed and Event Progress is Completed. No advance, partial, installment, or negotiated payment is supported.",
+  "Payment follows a pay-after-service model: full payment only, in BDT through Stripe Checkout card payments, and only after Booking Status is Confirmed and Event Progress is Completed. No advance, partial, installment, or negotiated payment is supported.",
   "Every payment attempt is a separate record with a unique backend-issued internal transaction ID (CPTX-...), and Payment Attempt Status is one of Pending, Paid, Failed, Refunded.",
-  "Only backend server-side verification marks a payment attempt Paid. A redirect, callback, or client response alone does not mark a payment or booking as Paid, and duplicate successful payments for one booking are prevented.",
+  "Only backend server-side verification marks a payment attempt Paid. A redirect, return URL, callback, or client response alone does not mark a payment or booking as Paid, and duplicate successful payments for one booking are prevented.",
   "Failed payment attempts do not permanently fail a booking if the booking remains eligible for another attempt. Booking Status, Event Progress, and Booking Payment Outcome are separate concepts.",
   "Refunded is a tracking/display status for payment attempts only. Refund eligibility, initiation, approval, and processing workflow are not defined in MVP, so do not promise refunds.",
   "Package availability and visibility values/effects are not defined in the current project rules. Do not claim a package or date is available or guarantee a booking; direct users to review /packages and submit a booking request for manager review.",
@@ -1286,13 +1286,9 @@ const POLICY_CLAIM_RULES: readonly UnsupportedPolicyRule[] = [
     patterns: [
       /\bcash(?:\s+on\s+delivery)?\b/gi,
       /\bpay(?:ment)?\s+(?:on|upon)\s+delivery\b/gi,
-      /\b(?:visa|mastercard|master\s*card|amex|american\s+express|diners\s+club|discover\s+cards?|unionpay|apple\s+pay|google\s+pay|samsung\s+pay|paypal|stripe|bkash|b[- ]?kash|bikash|nagad|upay|rocket|wise|western\s+union)\b/gi,
-      /\b(?:bank\s+transfers?|mobile\s+banking|mobile\s+wallets?|debit\s+cards?|credit\s+cards?|wallet\s+payments?|cryptocurrency|crypto|bitcoin|cheques?|money\s+orders?)\b/gi,
+      /\b(?:visa|mastercard|master\s*card|amex|american\s+express|diners\s+club|discover\s+cards?|unionpay|apple\s+pay|google\s+pay|samsung\s+pay|paypal|bkash|b[- ]?kash|bikash|nagad|upay|rocket|wise|western\s+union)\b/gi,
+      /\b(?:bank\s+transfers?|mobile\s+banking|mobile\s+wallets?|wallet\s+payments?|cryptocurrency|crypto|bitcoin|cheques?|money\s+orders?)\b/gi,
       /\b(?:wallets?|cheques?|bank\s+transfers?)\s+(?:is|are)\s+(?:accepted|supported|allowed)\b/gi,
-      /\bcards?\s+(?:payments?|transactions?)\b/gi,
-      /\bpay(?:ment)?\s+(?:by|with|via)\s+(?:a\s+)?cards?\b/gi,
-      /\bcards?\s+(?:is|are)\s+(?:accepted|supported|allowed)\b/gi,
-      /\b(?:accepts?|allows?|supports?)\s+(?:a\s+)?(?:debit\s+|credit\s+)?cards?\b/gi,
     ],
   },
   {
@@ -2171,9 +2167,9 @@ export type AiPolicyTopic =
   | "availability";
 
 const PAYMENT_POLICY_ANSWER = [
-  "CaterPro uses a pay-after-service model: full payment only, in BDT through SSLCommerz, and only after Booking Status is Confirmed and Event Progress is Completed.",
+  "CaterPro uses a pay-after-service model: full payment only, in BDT through Stripe Checkout card payments, and only after Booking Status is Confirmed and Event Progress is Completed.",
   "No advance, partial, installment, or negotiated payment is supported.",
-  "A payment attempt is marked Paid only after backend server-side verification; redirects, callbacks, or client responses alone never mark a payment or booking as Paid.",
+  "A payment attempt is marked Paid only after backend server-side verification; redirects, return URLs, callbacks, or client responses alone never mark a payment or booking as Paid.",
   "This assistant cannot verify your personal payment or booking status; please check your authenticated dashboard and payment history.",
 ].join(" ");
 
@@ -2284,7 +2280,7 @@ function hasPaymentPolicyIntent(normalized: string): boolean {
     return true;
   }
   if (
-    /\b(?:sslcommerz|stripe|bkash|b-kash|bikash|nagad|upay|paypal|mastercard|amex|american\s+express)\b/.test(
+    /\b(?:stripe|bkash|b-kash|bikash|nagad|upay|paypal|mastercard|amex|american\s+express)\b/.test(
       normalized,
     )
   ) {

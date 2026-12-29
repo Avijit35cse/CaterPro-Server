@@ -19,8 +19,21 @@ export class EnvironmentConfigurationError extends Error {
   }
 }
 
+export const STRIPE_TEST_SECRET_KEY_PREFIXES = [
+  "sk_test_",
+  "rk_test_",
+] as const;
+
+export function isStripeTestModeSecretKey(value: string | undefined): boolean {
+  return (
+    typeof value === "string" &&
+    STRIPE_TEST_SECRET_KEY_PREFIXES.some((prefix) => value.startsWith(prefix))
+  );
+}
+
 export interface ServerEnvironment {
   port: number;
+  nodeEnv: string;
   mongoUri: string;
   betterAuthSecret: string;
   betterAuthUrl: string;
@@ -28,12 +41,9 @@ export interface ServerEnvironment {
   /** Optional external provider credentials; never exposed through any API response. */
   readonly googleClientId?: string;
   readonly googleClientSecret?: string;
-  /** SSLCommerz credentials; must remain server-side only. */
-  readonly sslCommerzStoreId?: string;
-  readonly sslCommerzStorePassword?: string;
-  readonly sslCommerzIsLive: boolean;
-  /** Public HTTPS origin used to build SSLCommerz callback/IPN URLs. */
-  readonly sslCommerzCallbackBaseUrl?: string;
+  /** Stripe Test Mode credentials; must remain server-side only. Live keys are rejected in this phase. */
+  readonly stripeSecretKey?: string;
+  readonly stripeWebhookSecret?: string;
   readonly geminiApiKey?: string;
   readonly imgbbApiKey?: string;
 }
@@ -100,33 +110,26 @@ function parsePort(): number {
   return port;
 }
 
-function parseBoolean(name: string, defaultValue: boolean): boolean {
+function readOptionalStripeTestSecret(
+  name: string,
+  allowedPrefixes: readonly string[],
+): string | undefined {
   const value = readOptionalValue(name);
+  if (value === undefined) return undefined;
 
-  if (value === undefined) return defaultValue;
-  if (value === "true") return true;
-  if (value === "false") return false;
-
-  throw new EnvironmentConfigurationError(
-    `${name} must be either true or false.`,
-  );
-}
-
-function readOptionalUrl(name: string): string | undefined {
-  const value = readOptionalValue(name);
-  if (!value) return undefined;
-
-  try {
-    const parsedUrl = new URL(value);
-    if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
-      throw new Error("Unsupported URL protocol.");
-    }
-    return parsedUrl.origin;
-  } catch {
+  if (
+    value.length > 255 ||
+    /\s/.test(value) ||
+    !allowedPrefixes.some((prefix) => value.startsWith(prefix))
+  ) {
     throw new EnvironmentConfigurationError(
-      `${name} must be a valid HTTP or HTTPS URL.`,
+      name === "STRIPE_SECRET_KEY"
+        ? `${name} must be a Stripe Test Mode server-side key (sk_test_ or rk_test_).`
+        : `${name} must be a valid Stripe webhook signing secret.`,
     );
   }
+
+  return value;
 }
 
 function readUrl(name: string): string {
@@ -163,27 +166,31 @@ export function getEnvironment(): ServerEnvironment {
     );
   }
 
+  const nodeEnv = readOptionalValue("NODE_ENV") ?? "development";
   const googleClientId = readOptionalValue("GOOGLE_CLIENT_ID");
   const googleClientSecret = readOptionalValue("GOOGLE_CLIENT_SECRET");
-  const sslCommerzStoreId = readOptionalValue("SSLCOMMERZ_STORE_ID");
-  const sslCommerzStorePassword = readOptionalValue("SSLCOMMERZ_STORE_PASSWORD");
-  const sslCommerzIsLive = parseBoolean("SSLCOMMERZ_IS_LIVE", false);
-  const sslCommerzCallbackBaseUrl = readOptionalUrl("SSLCOMMERZ_CALLBACK_BASE_URL");
+  const stripeSecretKey = readOptionalStripeTestSecret(
+    "STRIPE_SECRET_KEY",
+    STRIPE_TEST_SECRET_KEY_PREFIXES,
+  );
+  const stripeWebhookSecret = readOptionalStripeTestSecret(
+    "STRIPE_WEBHOOK_SECRET",
+    ["whsec_"],
+  );
   const geminiApiKey = readOptionalValue("GEMINI_API_KEY");
   const imgbbApiKey = readOptionalValue("IMGBB_API_KEY");
 
   cachedEnvironment = {
     port: parsePort(),
+    nodeEnv,
     mongoUri,
     betterAuthSecret,
     betterAuthUrl: readUrl("BETTER_AUTH_URL"),
     clientUrl: readUrl("CLIENT_URL"),
     ...(googleClientId ? { googleClientId } : {}),
     ...(googleClientSecret ? { googleClientSecret } : {}),
-    ...(sslCommerzStoreId ? { sslCommerzStoreId } : {}),
-    ...(sslCommerzStorePassword ? { sslCommerzStorePassword } : {}),
-    sslCommerzIsLive,
-    ...(sslCommerzCallbackBaseUrl ? { sslCommerzCallbackBaseUrl } : {}),
+    ...(stripeSecretKey ? { stripeSecretKey } : {}),
+    ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
     ...(geminiApiKey ? { geminiApiKey } : {}),
     ...(imgbbApiKey ? { imgbbApiKey } : {}),
   };

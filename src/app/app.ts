@@ -6,6 +6,7 @@ import { getAuth } from "../lib/auth.js";
 import { errorHandler } from "../middlewares/errorHandler.js";
 import { notFoundHandler } from "../middlewares/notFound.js";
 import { requestContext } from "../middlewares/requestContext.js";
+import { stripeWebhookRouter } from "../modules/payments/stripe-webhook.routes.js";
 import { registerRoutes } from "./routes.js";
 import { toNodeHandler } from "better-auth/node";
 
@@ -29,6 +30,14 @@ export function createApp(): Express {
   );
 
   app.use(requestContext);
+
+  // Stripe signature verification requires the exact raw request body.
+  // Mount the webhook route before global express.json().
+  app.use(
+    "/api/v1/webhooks/stripe",
+    express.raw({ type: "application/json", limit: "256kb" }),
+    stripeWebhookRouter,
+  );
 
   // Better Auth must receive the original request body.
   // Therefore, mount it before express.json().

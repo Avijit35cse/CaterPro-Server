@@ -340,9 +340,6 @@ export function toPaymentAttemptDto(attempt: StoredPaymentAttemptDocument): Paym
     ...(attempt.providerTransactionId !== undefined
       ? { providerTransactionId: attempt.providerTransactionId }
       : {}),
-    ...(attempt.providerValidationId !== undefined
-      ? { providerValidationId: attempt.providerValidationId }
-      : {}),
     ...(attempt.paymentMethod !== undefined ? { paymentMethod: attempt.paymentMethod } : {}),
     attemptStatus: attempt.attemptStatus,
     initiatedAt: isoDate(attempt.initiatedAt),
