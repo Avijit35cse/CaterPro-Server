@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Decimal128 } from "mongodb";
+import { Decimal128, ObjectId } from "mongodb";
 import {
+  buildAdminBookingFilter,
   calculateBookingTotal,
   getNextEventProgress,
   isBookingCancellable,
   parseBookingCreationInput,
+  validateEventDateRange,
 } from "../src/modules/bookings/booking-rules.js";
 import { ApiError } from "../src/utils/api-error.js";
 
@@ -150,4 +152,70 @@ test("isBookingCancellable allows only Pending bookings", () => {
   assert.equal(isBookingCancellable("Confirmed"), false);
   assert.equal(isBookingCancellable("Rejected"), false);
   assert.equal(isBookingCancellable("Cancelled"), false);
+});
+
+test("buildAdminBookingFilter builds backend filters for Admin booking search", () => {
+  const managerId = new ObjectId("aaaaaaaaaaaaaaaaaaaaaaaa");
+  const attemptBookingId = new ObjectId("bbbbbbbbbbbbbbbbbbbbbbbb");
+  const from = new Date("2026-06-01T00:00:00.000Z");
+  const to = new Date("2026-06-30T23:59:59.000Z");
+
+  const filter = buildAdminBookingFilter({
+    bookingStatus: "Confirmed",
+    eventProgress: "Completed",
+    paymentOutcome: "Paid",
+    eventDateFrom: from,
+    eventDateTo: to,
+    customerName: "Amina (test)",
+    managerId,
+    bookingIdsForAttemptStatus: [attemptBookingId],
+  });
+
+  assert.deepEqual(filter, {
+    $and: [
+      { bookingStatus: "Confirmed" },
+      { eventProgress: "Completed" },
+      { bookingPaymentOutcome: "Paid" },
+      { "event.eventDate": { $gte: from, $lte: to } },
+      {
+        "customerSnapshot.name": {
+          $regex: "Amina \\(test\\)",
+          $options: "i",
+        },
+      },
+      { managerId },
+      { _id: { $in: [attemptBookingId] } },
+    ],
+  });
+
+  assert.deepEqual(buildAdminBookingFilter({}), {});
+  assert.deepEqual(
+    buildAdminBookingFilter({ customerName: "Amina" }),
+    {
+      "customerSnapshot.name": {
+        $regex: "Amina",
+        $options: "i",
+      },
+    },
+  );
+});
+
+test("validateEventDateRange rejects reversed Admin event-date filters", () => {
+  const details: Parameters<typeof validateEventDateRange>[2] = [];
+  validateEventDateRange(
+    new Date("2026-06-30T00:00:00.000Z"),
+    new Date("2026-06-01T00:00:00.000Z"),
+    details,
+  );
+  assert.equal(details.length, 1);
+  assert.equal(details[0]?.field, "eventDateTo");
+  assert.equal(details[0]?.message, "Must be on or after eventDateFrom.");
+
+  const validDetails: Parameters<typeof validateEventDateRange>[2] = [];
+  validateEventDateRange(
+    new Date("2026-06-01T00:00:00.000Z"),
+    new Date("2026-06-30T00:00:00.000Z"),
+    validDetails,
+  );
+  assert.equal(validDetails.length, 0);
 });
