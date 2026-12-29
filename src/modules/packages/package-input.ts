@@ -13,9 +13,13 @@ import {
   throwIfInvalid,
   type ValidatedPagination,
 } from "../shared/validation.js";
-import type {
-  PackageDocument,
-  PackageMenuItemDocument,
+import {
+  PACKAGE_AVAILABILITY_STATUSES,
+  PACKAGE_VISIBILITY_VALUES,
+  type PackageAvailabilityStatus,
+  type PackageDocument,
+  type PackageMenuItemDocument,
+  type PackageVisibility,
 } from "./package.types.js";
 
 export interface ValidatedPackageFields {
@@ -29,6 +33,8 @@ export interface ValidatedPackageFields {
   readonly menuItems?: readonly PackageMenuItemDocument[];
   readonly additionalInformation?: string;
   readonly isFeatured?: boolean;
+  readonly availabilityStatus?: PackageAvailabilityStatus;
+  readonly visibility?: PackageVisibility;
 }
 
 const PACKAGE_BODY_FIELDS = [
@@ -214,12 +220,16 @@ export function parsePackageFields(
   options: {
     readonly partial: boolean;
     readonly allowFeatured: boolean;
+    readonly allowAvailability?: boolean;
+    readonly allowVisibility?: boolean;
     readonly existingMenuItems?: readonly PackageMenuItemDocument[];
   },
 ): ValidatedPackageFields {
-  const allowed = options.allowFeatured
-    ? [...PACKAGE_BODY_FIELDS]
-    : PACKAGE_BODY_FIELDS.filter((field) => field !== "isFeatured");
+  const allowed: string[] = PACKAGE_BODY_FIELDS.filter(
+    (field) => field !== "isFeatured" || options.allowFeatured,
+  );
+  if (options.allowAvailability) allowed.push("availabilityStatus");
+  if (options.allowVisibility) allowed.push("visibility");
   const details: ApiErrorDetail[] = [];
   const raw = assertAllowedBodyKeys(body, allowed, details);
 
@@ -292,6 +302,39 @@ export function parsePackageFields(
     }
   }
 
+  let availabilityStatus: PackageAvailabilityStatus | undefined;
+  if (options.allowAvailability && raw.availabilityStatus !== undefined) {
+    if (
+      typeof raw.availabilityStatus === "string" &&
+      (PACKAGE_AVAILABILITY_STATUSES as readonly string[]).includes(
+        raw.availabilityStatus,
+      )
+    ) {
+      availabilityStatus =
+        raw.availabilityStatus as PackageAvailabilityStatus;
+    } else {
+      details.push({
+        field: "availabilityStatus",
+        message: `Must be one of: ${PACKAGE_AVAILABILITY_STATUSES.join(", ")}.`,
+      });
+    }
+  }
+
+  let visibility: PackageVisibility | undefined;
+  if (options.allowVisibility && raw.visibility !== undefined) {
+    if (
+      typeof raw.visibility === "string" &&
+      (PACKAGE_VISIBILITY_VALUES as readonly string[]).includes(raw.visibility)
+    ) {
+      visibility = raw.visibility as PackageVisibility;
+    } else {
+      details.push({
+        field: "visibility",
+        message: `Must be one of: ${PACKAGE_VISIBILITY_VALUES.join(", ")}.`,
+      });
+    }
+  }
+
   throwIfInvalid(details);
 
   return {
@@ -305,6 +348,8 @@ export function parsePackageFields(
     ...(menuItems !== undefined ? { menuItems } : {}),
     ...(additionalInformation !== undefined ? { additionalInformation } : {}),
     ...(isFeatured !== undefined ? { isFeatured } : {}),
+    ...(availabilityStatus !== undefined ? { availabilityStatus } : {}),
+    ...(visibility !== undefined ? { visibility } : {}),
   };
 }
 

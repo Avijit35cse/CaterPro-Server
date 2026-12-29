@@ -20,6 +20,10 @@ import {
   updatePackageByIdForManager,
 } from "./package.repository.js";
 import { buildPackageQueryFilter, parsePackageFields } from "./package-input.js";
+import {
+  DEFAULT_PACKAGE_AVAILABILITY_STATUS,
+  DEFAULT_PACKAGE_VISIBILITY,
+} from "./package.types.js";
 
 export const managerPackagesRouter = Router();
 
@@ -58,7 +62,11 @@ managerPackagesRouter.post(
   requireRole("Catering Manager"),
   async (req, res, next) => {
     try {
-      const fields = parsePackageFields(req.body, { partial: false, allowFeatured: false });
+      const fields = parsePackageFields(req.body, {
+        partial: false,
+        allowFeatured: false,
+        allowAvailability: true,
+      });
       const category = await findCategoryById(fields.categoryId!);
       if (!category) {
         throw new ApiError(404, "NOT_FOUND", "The selected category does not exist.");
@@ -78,6 +86,9 @@ managerPackagesRouter.post(
         ...(fields.additionalInformation !== undefined
           ? { additionalInformation: fields.additionalInformation }
           : {}),
+        availabilityStatus:
+          fields.availabilityStatus ?? DEFAULT_PACKAGE_AVAILABILITY_STATUS,
+        visibility: DEFAULT_PACKAGE_VISIBILITY,
         createdAt: now,
         updatedAt: now,
       });
@@ -126,6 +137,7 @@ managerPackagesRouter.patch(
       const fields = parsePackageFields(req.body, {
         partial: true,
         allowFeatured: false,
+        allowAvailability: true,
         existingMenuItems: existingPackage.menuItems,
       });
       if (Object.keys(fields).length === 0) {

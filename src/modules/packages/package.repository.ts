@@ -38,13 +38,26 @@ export type PackageUpdate = Partial<
     | "menuItems"
     | "additionalInformation"
     | "isFeatured"
+    | "availabilityStatus"
+    | "visibility"
   >
 >;
 
-/** Manager-editable fields exclude the platform-wide `isFeatured` marker. */
-export type ManagerPackageUpdate = Omit<PackageUpdate, "isFeatured">;
+/** Manager-editable fields exclude Admin-controlled visibility and featured state. */
+export type ManagerPackageUpdate = Omit<
+  PackageUpdate,
+  "isFeatured" | "visibility"
+>;
 
 const DEFAULT_PACKAGE_SORT: MongoSort = { updatedAt: -1, _id: -1 };
+
+/** Every Manager package mutation/read is scoped by both package and owner id. */
+export function managerPackageOwnershipFilter(
+  packageId: ObjectId,
+  managerId: ObjectId,
+): MongoFilter<PackageDocument> {
+  return { _id: packageId, managerId };
+}
 
 async function getPackagesCollection() {
   return getApplicationCollection<PackageDocument>(COLLECTIONS.packages);
@@ -83,7 +96,10 @@ export async function findPackageByIdForManager(
 ): Promise<StoredPackageDocument | null> {
   const collection = await getPackagesCollection();
 
-  return collection.findOne({ _id: packageId, managerId }, withSession(deps));
+  return collection.findOne(
+    managerPackageOwnershipFilter(packageId, managerId),
+    withSession(deps),
+  );
 }
 
 export async function listPackages(
@@ -140,6 +156,10 @@ export async function updatePackageById(
       ? { additionalInformation: update.additionalInformation }
       : {}),
     ...(update.isFeatured !== undefined ? { isFeatured: update.isFeatured } : {}),
+    ...(update.availabilityStatus !== undefined
+      ? { availabilityStatus: update.availabilityStatus }
+      : {}),
+    ...(update.visibility !== undefined ? { visibility: update.visibility } : {}),
   };
   const unsetFields: Record<string, ""> = {};
   if (update.additionalInformation === "") {
@@ -184,6 +204,9 @@ export async function updatePackageByIdForManager(
     update.additionalInformation !== ""
       ? { additionalInformation: update.additionalInformation }
       : {}),
+    ...(update.availabilityStatus !== undefined
+      ? { availabilityStatus: update.availabilityStatus }
+      : {}),
   };
   const unsetFields: Record<string, ""> = {};
   if (update.additionalInformation === "") {
@@ -195,7 +218,7 @@ export async function updatePackageByIdForManager(
   };
 
   return collection.findOneAndUpdate(
-    { _id: packageId, managerId },
+    managerPackageOwnershipFilter(packageId, managerId),
     updateDocument,
     {
       ...withSession(deps),
@@ -230,7 +253,7 @@ export async function deletePackageByIdForManager(
 ): Promise<boolean> {
   const collection = await getPackagesCollection();
   const result = await collection.deleteOne(
-    { _id: packageId, managerId },
+    managerPackageOwnershipFilter(packageId, managerId),
     withSession(deps),
   );
 

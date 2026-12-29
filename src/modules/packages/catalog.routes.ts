@@ -29,6 +29,10 @@ import {
   validatePackageIdParam,
   type ValidatedPagination,
 } from "./catalog.validation.js";
+import {
+  buildPublicPackageCatalogFilter,
+  isPackagePubliclyVisible,
+} from "./package-policy.js";
 
 export const categoryRouter = Router();
 export const packageRouter = Router();
@@ -167,7 +171,7 @@ categoryRouter.get("/", async (req: Request, res: Response, next) => {
 packageRouter.get("/", async (req: Request, res: Response, next) => {
   try {
     const query = parsePackageListQuery(req);
-    const filter = buildPackageFilter(query);
+    const filter = buildPublicPackageCatalogFilter(buildPackageFilter(query));
     const [packages, total] = await Promise.all([
       listPackages({
         filter,
@@ -194,7 +198,7 @@ packageRouter.get("/featured", async (req: Request, res: Response, next) => {
   try {
     const { limit } = parseFeaturedQuery(req);
     const packages = await listPackages({
-      filter: { isFeatured: true },
+      filter: buildPublicPackageCatalogFilter({ isFeatured: true }),
       projection: CARD_PROJECTION,
       sort: { createdAt: -1, _id: -1 },
       pagination: { skip: 0, limit },
@@ -216,7 +220,7 @@ packageRouter.get("/:packageId", async (req: Request, res: Response, next) => {
     const packageId = validatePackageIdParam(req.params.packageId);
     const pkg = await findPackageById(packageId);
 
-    if (!pkg) {
+    if (!pkg || !isPackagePubliclyVisible(pkg)) {
       throw new ApiError(404, "NOT_FOUND", "Package was not found.");
     }
 

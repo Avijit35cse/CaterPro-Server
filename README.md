@@ -237,13 +237,18 @@ See the environment-variable table above for each variable's purpose and require
 - Client browser traffic stays same-origin at the Client `/api/*` proxy so Better Auth cookies remain first-party; the Server CORS/trusted-origin configuration uses `CLIENT_URL`.
 - Verify that `API_PROXY_TARGET` is present in the Client build/runtime environment; when absent it defaults to a localhost origin, which will break server-rendered catalog fetches in a hosted deployment.
 
+## Package availability and visibility
+
+- Each package stores Manager-controlled `availabilityStatus` (`Available`, `Unavailable`) and Admin-controlled `visibility` (`Visible`, `Hidden`). Legacy packages missing either field default to `Available` and `Visible`.
+- Managers can update availability only for their own packages; Admins inspect availability and control visibility.
+- Hidden packages are excluded from public package listings, search, featured results, category-filtered package queries, direct public details, and new booking requests. Visible but Unavailable packages remain publicly discoverable and show an Unavailable state, but new booking requests are rejected. Existing bookings, booking snapshots, and pricing remain unchanged.
+
 ## Pending business-rule features and operational notes
 
 ### Pending business-rule items (not implemented as confirmed policy — do not assume)
 
 - **Automatic refunds and refund workflows:** not implemented. No automatic refunds, no refund initiation/approval/processing endpoint.
 - **Payment reconciliation/expiry workflows:** late/second captured payment reconciliation, Admin manual-review case workflows, and payment-attempt expiry enforcement are not wired into production payment processing. Do not infer them from helper functions or unit tests; approved rules are required before implementation.
-- **Package `availabilityStatus` (Manager-controlled) and `visibility` (Admin-controlled):** allowed values, transitions, and listing/detail/booking effects are pending; no fields, filters, or workflows are implemented.
 - **Reported booking issues / inappropriate or fraudulent booking handling:** report fields, categories, statuses, permissions, and resolution workflow are pending; Admin views are read-only.
 - **Quotations and price negotiation:** not supported; the model is fixed-price packages with full payment after service completion.
 - **Public testimonials:** review publication/moderation rules are pending; reviews are not automatically public testimonials.

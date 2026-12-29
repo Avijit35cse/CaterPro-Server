@@ -1,8 +1,10 @@
 import type {
+  PackageAvailabilityStatus,
   PackageMenuItemDocument,
   StoredPackageDocument,
 } from "./package.types.js";
 import type { PackageMenuItemDto } from "./package.types.js";
+import { resolvePackageAvailability } from "./package-policy.js";
 import type { PublicCategoryDto, StoredCategoryDocument } from "./category.types.js";
 import type { StoredUserDocument } from "../users/user.types.js";
 import type { EntityIdString, PendingSerializedMoney } from "../../types/domain.js";
@@ -20,6 +22,7 @@ export interface PublicPackageCardDto {
   readonly pricePerPerson: PendingSerializedMoney;
   readonly minimumGuestCount: number;
   readonly image: string | null;
+  readonly availabilityStatus: PackageAvailabilityStatus;
 }
 
 /** Public manager/business contact details shown on package details. */
@@ -46,6 +49,7 @@ export interface PublicPackageDetailDto {
   readonly menuItems: readonly PackageMenuItemDto[];
   readonly additionalInformation?: string;
   readonly isFeatured: boolean;
+  readonly availabilityStatus: PackageAvailabilityStatus;
   readonly managerBusinessInfo: PublicManagerBusinessInfo | null;
 }
 
@@ -97,6 +101,7 @@ export function toPublicPackageCardDto(
     pricePerPerson: serializePrice(pkg),
     minimumGuestCount: pkg.minimumGuestCount.valueOf(),
     image: pkg.images[0] ?? null,
+    availabilityStatus: resolvePackageAvailability(pkg),
   };
 }
 
@@ -122,6 +127,7 @@ export function toPublicPackageDetailDto(
       ? { additionalInformation: pkg.additionalInformation }
       : {}),
     isFeatured: pkg.isFeatured === true,
+    availabilityStatus: resolvePackageAvailability(pkg),
     managerBusinessInfo: manager
       ? {
           managerName: manager.name,

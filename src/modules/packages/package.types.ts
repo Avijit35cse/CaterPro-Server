@@ -26,17 +26,31 @@ export interface PackageMenuItemDocument {
   readonly price?: Decimal128;
 }
 
+export const PACKAGE_AVAILABILITY_STATUSES = [
+  "Available",
+  "Unavailable",
+] as const;
+export type PackageAvailabilityStatus =
+  (typeof PACKAGE_AVAILABILITY_STATUSES)[number];
+
+export const PACKAGE_VISIBILITY_VALUES = ["Visible", "Hidden"] as const;
+export type PackageVisibility = (typeof PACKAGE_VISIBILITY_VALUES)[number];
+
+export const DEFAULT_PACKAGE_AVAILABILITY_STATUS: PackageAvailabilityStatus =
+  "Available";
+export const DEFAULT_PACKAGE_VISIBILITY: PackageVisibility = "Visible";
+
 /**
  * Persistence schema for the `packages` collection (`docs/06-database-design.md` 6.4).
  *
  * `_id: ObjectId` is added on stored reads via `MongoStoredDocument` and
  * remains optional on inserts via `MongoInsertDocument`.
  *
- * PENDING fields intentionally omitted (BSON type "Not defined" in Database Design 6.4):
- * - `availabilityStatus`: Catering Manager-controlled for own packages; allowed values,
- *   transitions, and effects remain PENDING (BR-PKG-001, SRS 8.11).
- * - `visibility`: Admin-controlled platform-wide; allowed values, transitions, and
- *   effects remain PENDING (BR-PKG-002, SRS 8.11).
+ * `availabilityStatus` is Manager-controlled for the owning Manager's packages.
+ * `visibility` is Admin-controlled platform-wide.
+ *
+ * The fields are optional on stored documents for backward compatibility:
+ * legacy packages without them are treated as Available and Visible.
  */
 export interface PackageDocument extends AuditTimestampsDocument {
   readonly managerId: ObjectId;
@@ -50,6 +64,8 @@ export interface PackageDocument extends AuditTimestampsDocument {
   readonly menuItems: readonly PackageMenuItemDocument[];
   readonly additionalInformation?: string;
   readonly isFeatured?: boolean;
+  readonly availabilityStatus?: PackageAvailabilityStatus | null;
+  readonly visibility?: PackageVisibility | null;
 }
 
 /** Stored `packages` document returned by the MongoDB driver. */
@@ -75,8 +91,8 @@ export interface PackageMenuItemDto {
 /**
  * JSON-safe `packages` DTO (`docs/06-database-design.md` 6.4).
  * Uses `PendingSerializedMoney` for `pricePerPerson` until SRS 8.9 finalizes
- * JSON money serialization. Pending `availabilityStatus` and `visibility`
- * fields remain omitted (SRS 8.11).
+ * JSON money serialization. Availability and visibility always expose their
+ * backward-compatible effective values.
  */
 export interface PackageDto extends AuditTimestampsDto {
   readonly id: EntityIdString;
@@ -91,4 +107,6 @@ export interface PackageDto extends AuditTimestampsDto {
   readonly menuItems: readonly PackageMenuItemDto[];
   readonly additionalInformation?: string;
   readonly isFeatured?: boolean;
+  readonly availabilityStatus: PackageAvailabilityStatus;
+  readonly visibility: PackageVisibility;
 }

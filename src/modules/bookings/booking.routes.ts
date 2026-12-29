@@ -23,6 +23,7 @@ import {
 } from "../shared/validation.js";
 import { findCategoryById } from "../packages/category.repository.js";
 import { findPackageById } from "../packages/package.repository.js";
+import { assertPackageBookable } from "../packages/package-policy.js";
 import { findUserById } from "../users/user.repository.js";
 import { recordSystemNotification } from "../notifications/notification.service.js";
 import {
@@ -166,6 +167,7 @@ bookingsRouter.post(
       if (!pkg) {
         throw new ApiError(404, "NOT_FOUND", "The selected package does not exist.");
       }
+      assertPackageBookable(pkg);
       if (!customer) {
         throw new ApiError(401, "UNAUTHORIZED", "The authenticated profile does not exist.");
       }

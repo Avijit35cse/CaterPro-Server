@@ -21,6 +21,10 @@ import type {
   PackageDto,
   PackageMenuItemDto,
 } from "../packages/package.types.js";
+import {
+  resolvePackageAvailability,
+  resolvePackageVisibility,
+} from "../packages/package-policy.js";
 import type {
   StoredBookingDocument,
   BookingDto,
@@ -146,6 +150,8 @@ export function toPackageDto(pkg: StoredPackageDocument): PackageDto {
       ? { additionalInformation: pkg.additionalInformation }
       : {}),
     ...(pkg.isFeatured !== undefined ? { isFeatured: pkg.isFeatured } : {}),
+    availabilityStatus: resolvePackageAvailability(pkg),
+    visibility: resolvePackageVisibility(pkg),
     createdAt: isoDate(pkg.createdAt),
     updatedAt: isoDate(pkg.updatedAt),
   };

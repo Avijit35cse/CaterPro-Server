@@ -41,6 +41,8 @@ export const PRIVILEGED_FIELDS = new Set([
   "providerTransactionId",
   "providerSessionId",
   "providerValidationId",
+  "availabilityStatus",
+  "visibility",
 ]);
 
 export interface ValidatedPagination {

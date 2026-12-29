@@ -282,6 +282,7 @@ adminPackagesRouter.patch(
       const fields = parsePackageFields(req.body, {
         partial: true,
         allowFeatured: true,
+        allowVisibility: true,
         existingMenuItems: existingPackage.menuItems,
       });
       if (Object.keys(fields).length === 0) {
