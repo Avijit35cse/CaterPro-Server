@@ -1,0 +1,266 @@
+# CaterPro — Server
+
+CaterPro is a catering marketplace that connects customers with approved catering businesses. This repository contains the CaterPro backend API: an Express 5 + TypeScript + MongoDB service that provides authentication and role-based access control, catalog management, booking and event lifecycle handling, SSLCommerz payment processing, in-app notifications, reviews, analytics aggregations, ImgBB category image upload, and the Gemini-powered CaterPro Assistant endpoint.
+
+> **Documentation scope:** This README documents the repository implementation and required configuration. It does not claim that production runtime behavior, hosting settings, external provider integrations, or deployed flows have been verified. Deployment configuration must be confirmed in the hosting/provider dashboards.
+
+## Production URL
+
+- **Server:** https://caterpro-server-6nlg.onrender.com
+- **Client:** https://cater-pro-client-tau.vercel.app
+
+These are the configured production endpoints. They are listed for reference only; Vercel/Render dashboard configuration and live behavior require independent verification.
+
+## Architecture
+
+```text
+HTTP request
+  -> Express app (src/app/app.ts)
+     -> CORS (CLIENT_URL origin, credentials enabled)
+     -> requestContext middleware
+     -> Better Auth handler at /api/auth/* (mounted before express.json)
+     -> express.json({ limit: "10mb" })
+     -> /api/health (health router)
+     -> /api/v1 (v1Router, src/app/v1.router.ts)
+        -> module routers with validation/auth/role middleware
+           -> repository/service functions
+              -> MongoDB (database name: CaterPro)
+     -> notFound / centralized error handler
+```
+
+**Startup sequence** (`src/index.ts`): load environment -> connect to MongoDB -> initialize approved MongoDB indexes (`src/config/indexes.ts`) -> initialize Better Auth using the shared MongoDB connection -> create Express app -> listen on the configured port. SIGINT/SIGTERM trigger graceful HTTP server and MongoDB shutdown.
+
+**Source layout**
+
+```text
+src/
+  app/            Express app, root routes, /api/v1 router composition
+  config/         Environment validation, MongoDB connection, indexes, collection names
+  data/           Aggregation pipelines, transaction helper, pagination, BSON/error helpers
+  lib/            Better Auth configuration, SSLCommerz HTTP client
+  middlewares/    Authentication, authorization, rate limiting, request context, errors
+  modules/        Domain modules: ai, analytics, bookings, health, notifications,
+                  packages, payments, reviews, shared, users
+  types/          Express request augmentation and domain types
+  utils/          API error, HTTP response helpers
+scripts/          Operational/development utilities (not part of server startup)
+tests/            Node test runner suites (*.test.ts via tsx)
+```
+
+## Technology stack and dependencies
+
+Actual dependencies from `package.json` (ESM project, `"type": "module"`):
+
+**Runtime dependencies**
+
+| Package | Version | Role |
+|---|---|---|
+| `express` | ^5.1.0 | HTTP server and routing |
+| `mongodb` | ^7.10.1 | MongoDB driver, sessions/transactions, aggregation |
+| `better-auth` | ^1.7.31 | Authentication (email/password, optional Google OAuth, JWT plugin) |
+| `@better-auth/mongo-adapter` | ^1.7.31 | Better Auth MongoDB persistence adapter |
+| `jose` | ^6.3.1 | JWT verification/JWKS handling in Express middleware |
+| `@google/genai` | ^3.12.0 | Gemini client for CaterPro Assistant |
+| `cors` | ^2.8.6 | CORS configuration for the configured Client origin |
+| `dotenv` | ^18.0.10 | Loads local `.env` into `process.env` |
+
+There is no payment-gateway SDK dependency; SSLCommerz is integrated through server-side HTTP calls in `src/lib/sslcommerz.ts`.
+
+**Dev dependencies:** `typescript` ^5.9.3, `tsx` ^4.21.0, `eslint` ^10.0.0, `@eslint/js` ^10.0.1, `typescript-eslint` ^8.57.0, `globals` ^16.0.0, `@types/node` ^24.0.0, `@types/express` ^5.0.6, `@types/cors` ^2.8.19.
+
+**Engines:** `package.json` does not declare a Node.js `engines` range. Use a current Node.js LTS release compatible with the dependencies and native `fetch`/`FormData`/`AbortSignal` support. No Stripe dependency or Stripe integration is present.
+
+## API modules and major responsibilities
+
+All application endpoints are mounted under `/api/v1`; Better Auth is mounted at `/api/auth/*` and health at `/api/health`.
+
+| Module / mount | Major responsibilities |
+|---|---|
+| **Auth** `/api/auth/*` | Better Auth handler: email/password registration and login, optional Google OAuth, sessions, JWT token endpoint via Better Auth JWT plugin. |
+| **Health** `/api/health` | Service health response. |
+| **Identity** `/api/v1/me` | Returns the authenticated user's MongoDB-backed identity/profile/role context. |
+| **Public catalog** `/api/v1/categories`, `/api/v1/packages` | Public categories and packages; package list supports backend search, category/price filters, price sorting, pagination; featured packages and package detail endpoints. |
+| **Customer self-service** `/api/v1/customers/me/*` | Customer dashboard metrics, profile get/update, own booking list, own payment-attempt list. |
+| **Manager self-service** `/api/v1/managers/me/*` | Manager dashboard metrics, profile/business profile get/update, own package CRUD (embedded menu items), own booking list, own payment-attempt list. |
+| **Bookings** `/api/v1/bookings` | Create booking requests; role-scoped booking list/detail; Customer pending-booking cancellation; Manager accept/reject decision; Manager event-progress transitions; booking-scoped payment attempts and reviews. |
+| **Payments** `/api/v1/payment-attempts`, `/api/v1/bookings/:bookingId/payment-attempts`, `/api/v1/webhooks/sslcommerz/*` | Payment attempt initiation (Customer), attempt detail, verification, role-scoped attempt lists for Customer/Manager/Admin, SSLCommerz success/fail/cancel/IPN webhook handling. |
+| **Admin** `/api/v1/admin/*` | Admin dashboard, platform bookings list/filter/pagination, payment-attempt monitoring, category CRUD + `POST /categories/upload-image`, package list/detail/update/delete, manager-access request list/detail/decision, customer list/detail, manager list/detail/activation, Admin-only user role changes. |
+| **Notifications** `/api/v1/notifications` | Customer-scoped in-app notification list and mark-as-read (own notifications only). |
+| **Manager access requests** `/api/v1/manager-access-requests` | Customer requests for Catering Manager access (status-only/empty request body; no self-approval). |
+| **Reviews** `/api/v1/bookings/:bookingId/reviews` | Customer review submission for own completed booking (one per booking, payment not required). |
+| **AI** `/api/v1/ai/chat` | Rate-limited CaterPro Assistant endpoint; server-side Gemini call grounded in MongoDB catalog data with validation and deterministic fallback. |
+| **Analytics** (`src/modules/analytics/dashboard.routes.ts`, `src/data/aggregations.ts`) | MongoDB aggregation pipelines providing booking status/event-progress distributions, monthly verified revenue, verified-revenue summary, awaiting-payment counts, failed attempts, popular packages, and bookings per manager for role dashboards. |
+
+**Shared infrastructure**
+
+- Validation helpers (`modules/shared/validation.ts`), DTO serializers (`modules/shared/dto.ts`).
+- Centralized error handling (`middlewares/errorHandler.ts`, `utils/api-error.ts`) and 404 handler.
+- Request context and in-memory rate limiting (`middlewares/rate-limit.middleware.ts`) for auth, AI, payment initiation, and webhooks.
+
+## Authentication and RBAC overview
+
+- **Provider:** Better Auth with the MongoDB adapter. Email/password is enabled; Google OAuth is enabled only when both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are configured. New authentication identities are synchronized to an application profile with the default `Customer` role via a Better Auth database hook.
+- **JWT verification:** Better Auth's JWT plugin issues tokens. The Express `requireAuth` middleware verifies `Authorization: Bearer <token>` using `jose` against the configured issuer/audience and JWKS; it does not trust role or identity claims from the browser. User roles are loaded from the MongoDB application user record.
+- **Profile recovery:** If a verified identity has no application profile yet, a Customer profile may be created only from verified JWT `email` and `name` claims.
+- **Roles:** `Customer`, `Catering Manager`, `Admin` (unauthenticated visitors are Guests). `requireRole(...)` guards role-specific routers; repository queries enforce ownership using the trusted user id (Customer own bookings/payments/notifications; Manager own packages/bookings/payment attempts; Admin platform-wide oversight).
+- **Manager access:** Catering Manager access is granted only through a Customer access request approved by an Admin (or an Admin-only role change). Self-service profile updates cannot change roles or protected pricing/payment fields.
+- **Inactive Managers:** An explicit `managerActive === false` on a Catering Manager account causes authenticated requests to be rejected with `403`; legacy Manager records without the flag remain allowed. Account activation/deactivation and role changes are Admin-only.
+- **CORS / origins:** CORS allows the configured `CLIENT_URL` origin with credentials. Better Auth `baseURL`/trusted origin and payment redirect URLs use `CLIENT_URL`; JWT issuer/audience and JWKS origin use `BETTER_AUTH_URL`.
+
+## MongoDB configuration
+
+- **Connection:** required `MONGODB_URI` environment variable. The driver connects at startup; the application uses the fixed database name `CaterPro` (`src/config/database.ts`).
+- **Indexes:** approved application indexes are created idempotently at startup (`src/config/indexes.ts`), including unique user email/auth-id indexes and text indexes used by package/booking search. Startup fails if index initialization fails.
+- **Transactions:** payment settlement updates the payment attempt and booking atomically inside a MongoDB transaction using `withMongoTransaction(..., { requireTransaction: true })`. **A MongoDB deployment with replica-set transaction support is required for payment settlement.** On a standalone deployment that does not support transactions, payment settlement fails closed rather than settling non-transactionally.
+- **Data:** Better Auth collections and application collections live in the same `CaterPro` database. Do not commit connection strings or credentials; keep them in Server environment variables/host secrets.
+
+## SSLCommerz payment integration overview
+
+- **Gateway/model:** SSLCommerz is the payment provider, BDT only. The model is full payment after service completion: no advance, partial, quotation, or negotiation payments are supported.
+- **Eligibility:** a Customer can initiate payment only for their own booking when Booking Status is `Confirmed`, Event Progress is `Completed`, the booking payment outcome is `Awaiting Payment`, and no verified payment exists. The Customer profile must also have a contact number and the account an email before initiation.
+- **Attempts:** every initiation creates a separate payment attempt with a unique backend-generated internal transaction ID and an amount taken from the booking's immutable pricing snapshot (never from the browser).
+- **Checkout and verification:** the Customer is redirected to SSLCommerz hosted checkout. Browser success/fail/cancel callbacks and server-to-server IPN are untrusted inputs; settlement occurs only after direct server-side validation with SSLCommerz (`val_id`), including exact correlation checks (`tran_id`, booking reference, amount, BDT) and provider status/risk checks. Risk-review results are not settled as paid.
+- **Settlement and idempotency:** verified payment settlement marks the attempt `Paid` and the booking `Paid` atomically in a MongoDB transaction. Duplicate callbacks/IPN/verification calls for an already-settled attempt/booking do not create a second successful payment. Managers and Admins have no endpoint to mark payments as Paid manually; only backend verification changes payment state.
+- **Statuses:** payment attempts use `Pending`, `Paid`, `Failed`, and `Refunded` as status values (display/monitoring filters include `Refunded` where supported). `Refunded` as a display/tracking value does not imply a refund workflow exists.
+
+### Payment policy — important limitations
+
+- **Automatic refunds are NOT implemented.** There is no automatic refund logic, refund initiation endpoint, approval workflow, or refund processing action.
+- **Refund workflows are pending business rules** (eligibility, authority, approval, processing). Do not assume refunds can be issued through the API or dashboards.
+- **Late/second captured payment reconciliation and payment-attempt expiry are not implemented in the production payment flow.** Duplicate settlement is blocked, but unresolved reconciliation cases, Admin manual-review workflows, and expiry enforcement must not be assumed to exist. Any such workflow requires an explicitly approved business rule before implementation; do not infer expiry or refund semantics from helper code or tests.
+
+## Gemini AI integration overview
+
+- **Endpoint:** `POST /api/v1/ai/chat` (rate-limited; currently public/guest-accessible; exact Guest vs Customer access scope remains a pending policy item).
+- **Grounding:** the Server loads listed packages from MongoDB, evaluates guest-count and budget constraints against actual package price/minimum-guest data, and builds a prompt containing verified FAQ facts plus untrusted catalog/constraint/conversation sections with explicit trust labels.
+- **Generation:** calls Gemini through `@google/genai` using the server-side `GEMINI_API_KEY` (optional; when absent the endpoint returns a safe configuration error). The key is never sent to the Client.
+- **Safety/fallback:** deterministic policy/FAQ handling bypasses the model for policy topics; model replies are validated against the catalog, pricing, availability/status/policy, and disclosure rules; invalid or unavailable model output is replaced by a deterministic, sanitized fallback. Chat history is bounded and filtered; error messages are not treated as conversation context.
+- **Runtime note:** live Gemini behavior, quotas, latency, and production model availability are not verified by this README. The validator is heuristic defense-in-depth, not a formal guarantee.
+
+## ImgBB category image upload requirement
+
+- **Endpoint:** Admin-only `POST /api/v1/admin/categories/upload-image`, body `{ "image": "<base64 data URL>" }`.
+- **Validation:** JPEG, PNG, WebP, or GIF data URL; maximum 5 MB decoded; base64/signature validation; request body limit is 10 MB for this endpoint's JSON payload.
+- **Configuration:** requires `IMGBB_API_KEY` in the Server environment. If the key is missing, the endpoint returns `503` with a configuration error message. The key stays server-side; the uploaded ImgBB URL is returned to the Admin Client and stored on the category field.
+- **Usage:** optional category image upload; category create/update still accepts an image/icon URL directly.
+
+## Local installation and development
+
+**Prerequisites**
+
+- A current Node.js LTS release with npm (the repository does not pin an `engines` range).
+- A MongoDB deployment reachable from the Server; use a replica-set-capable deployment to exercise payment settlement transactions.
+- Optional external accounts/keys for Google OAuth, SSLCommerz, Gemini, and ImgBB.
+
+**Setup**
+
+```bash
+npm install
+```
+
+Copy `.env.example` to `.env` and fill in required values locally. `.env` and `.env.*` are ignored by Git; only `.env.example` is tracked. Never commit real credentials.
+
+Ensure MongoDB is reachable and set `MONGODB_URI` (plus the Better Auth variables). Then start the development server:
+
+```bash
+npm run dev
+```
+
+The HTTP server listens on `PORT` (default `5000` when `PORT` is omitted). Verify startup logs for MongoDB connection, index initialization, Better Auth initialization, and listening port.
+
+### npm scripts (verified from `package.json`)
+
+| Command | Actual script | Purpose |
+|---|---|---|
+| `npm run dev` | `tsx watch src/index.ts` | Development server with watch mode. |
+| `npm run build` | `tsc --project tsconfig.json` | Compile TypeScript to `dist/` for production. |
+| `npm run start` | `node dist/index.js` | Run compiled production build. |
+| `npm run lint` | `eslint .` | Lint repository TypeScript. |
+| `npm test` | `tsx --test tests/*.test.ts` | Run the Node test-runner suite via tsx. |
+
+### Test, lint and TypeScript verification commands
+
+```bash
+npm run lint
+npx tsc --noEmit --project tsconfig.json
+npm test
+npm run build
+```
+
+The current tests are fast unit/rule-level suites (pure helper validation, booking/payment rules, AI grounding/security, correlation/amount checks, profile/catalog/user rules). They do not replace end-to-end API/DB/deployment verification.
+
+## Environment variables (names and descriptions only)
+
+Only variable names and purposes are listed. No values or credential material are included in this README.
+
+| Variable | Required | Description |
+|---|---|---|
+| `PORT` | Optional | HTTP port; defaults to `5000`. Must be an integer from 1 to 65535 when provided. |
+| `MONGODB_URI` | Required | MongoDB connection string. Application database name is fixed to `CaterPro`. |
+| `NODE_ENV` | Optional / currently unused by env loader | Present in `.env.example`; `src/config/env.ts` does not read it. Standard runtime variable; may be set by the hosting platform. |
+| `BETTER_AUTH_SECRET` | Required | Better Auth secret; must be at least 32 characters. |
+| `BETTER_AUTH_URL` | Required | Public Server origin; used as JWT issuer/audience and direct JWKS origin. |
+| `CLIENT_URL` | Required | Public Client origin; used for Better Auth base URL/trusted origins, CORS, and payment redirect URLs. |
+| `GOOGLE_CLIENT_ID` | Optional | Google OAuth client ID; enables Google sign-in/sign-up when paired with the secret. |
+| `GOOGLE_CLIENT_SECRET` | Optional | Google OAuth client secret. |
+| `SSLCOMMERZ_STORE_ID` | Optional (required for payments) | SSLCommerz store identifier. |
+| `SSLCOMMERZ_STORE_PASSWORD` | Optional (required for payments) | SSLCommerz store password. |
+| `SSLCOMMERZ_IS_LIVE` | Optional | `false` (default, sandbox) or `true` (live) SSLCommerz mode. |
+| `SSLCOMMERZ_CALLBACK_BASE_URL` | Optional (recommended for live) | Public HTTPS Server origin SSLCommerz can reach for callbacks/IPN; defaults to `BETTER_AUTH_URL` when omitted. Must not be localhost for live payments and must point at the Server origin, not the Client proxy. |
+| `GEMINI_API_KEY` | Optional | Gemini API key for CaterPro Assistant; server-side only. Endpoint returns a safe configuration error when absent. |
+| `IMGBB_API_KEY` | Required for category image uploads | ImgBB API key used by the Admin category image upload endpoint; server-side only. Upload returns `503` when absent. |
+
+## Deployment configuration (requires dashboard verification)
+
+> **These settings are documented requirements only. They have not been verified in Vercel or Render dashboards by this README and must be checked there before claiming a working deployment.**
+
+### Client deployment (Vercel) environment variables
+
+| Variable | Required | Purpose / relationship |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | Yes | Public Client origin (Vercel deployment origin). Browser sends `/api/*` requests here for Next.js rewriting; must not be the Server origin; never a secret. |
+| `API_PROXY_TARGET` | Yes | Public Server origin (Render deployment origin). Used by `next.config.ts` `/api/:path*` rewrite and by Server Components for direct catalog requests. Bare HTTP(S) origin only; do not prefix with `NEXT_PUBLIC_`. |
+
+### Server deployment (Render) environment variables
+
+Verify all names below in the Render dashboard; values belong in host secrets/environment settings, never in the repository:
+
+`PORT`, `MONGODB_URI`, `NODE_ENV`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CLIENT_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`, `SSLCOMMERZ_CALLBACK_BASE_URL`, `GEMINI_API_KEY`, and `IMGBB_API_KEY`.
+
+See the environment-variable table above for each variable's purpose and required/optional status. `NODE_ENV` is currently not consumed by the Server environment loader. Use a MongoDB deployment with replica-set support for payment transactions.
+
+### Expected URL relationships
+
+- `NEXT_PUBLIC_API_URL` (Client/Vercel) and `CLIENT_URL` (Server) must both equal the public **Client** origin.
+- `API_PROXY_TARGET` (Client/Vercel) and `BETTER_AUTH_URL` (Server) must both equal the public **Server** origin (Render).
+- `SSLCOMMERZ_CALLBACK_BASE_URL` (Server) must be the public **Server** origin (HTTPS reachable by SSLCommerz), not the Client proxy origin.
+- Client browser traffic stays same-origin at the Client `/api/*` proxy so Better Auth cookies remain first-party; the Server CORS/trusted-origin configuration uses `CLIENT_URL`.
+- Verify that `API_PROXY_TARGET` is present in the Client build/runtime environment; when absent it defaults to a localhost origin, which will break server-rendered catalog fetches in a hosted deployment.
+
+## Pending business-rule features and operational notes
+
+### Pending business-rule items (not implemented as confirmed policy — do not assume)
+
+- **Automatic refunds and refund workflows:** not implemented. No automatic refunds, no refund initiation/approval/processing endpoint.
+- **Payment reconciliation/expiry workflows:** late/second captured payment reconciliation, Admin manual-review case workflows, and payment-attempt expiry enforcement are not wired into production payment processing. Do not infer them from helper functions or unit tests; approved rules are required before implementation.
+- **Package `availabilityStatus` (Manager-controlled) and `visibility` (Admin-controlled):** allowed values, transitions, and listing/detail/booking effects are pending; no fields, filters, or workflows are implemented.
+- **Reported booking issues / inappropriate or fraudulent booking handling:** report fields, categories, statuses, permissions, and resolution workflow are pending; Admin views are read-only.
+- **Quotations and price negotiation:** not supported; the model is fixed-price packages with full payment after service completion.
+- **Public testimonials:** review publication/moderation rules are pending; reviews are not automatically public testimonials.
+- **Manager deactivation/role-change policy details:** explicit `managerActive === false` currently denies authenticated access for Catering Managers; broader session/display/audit effects remain subject to pending business-rule confirmation.
+- **AI access scope:** `/api/v1/ai/chat` is public and rate-limited; exact Guest vs Customer scope remains pending.
+
+### Operational notes
+
+- **MongoDB transactions:** payment settlement requires replica-set transaction support and fails closed otherwise. Do not point production at a standalone MongoDB if payment settlement must work.
+- **Secrets:** keep all credentials in server-side environment variables; `GEMINI_API_KEY`, `IMGBB_API_KEY`, `SSLCOMMERZ_*`, `MONGODB_URI`, and `BETTER_AUTH_SECRET` must never be exposed to the browser or committed. `.env` files are ignored by Git.
+- **CORS/origins:** Server CORS and Better Auth trusted origin are constrained to `CLIENT_URL`; a mismatched Client origin breaks browser auth/API requests.
+- **Rate limiting:** current rate limiting is in-memory per process (auth 60 requests/15 min, AI 20 requests/min, payment initiation 20 requests/5 min, webhooks 120 requests/min). Production limits remain pending; multi-instance deployments require a shared rate-limit store to be effective consistently.
+- **Request size:** JSON body limit is 10 MB to support category image data-URL uploads for files up to 5 MB decoded (base64 inflates payload size).
+- **Operational scripts:** scripts under `scripts/` (where present) are not part of server startup. Do not run migration, recovery, or operational scripts without explicit approval and a verified backup/plan; they are not exercised by normal API traffic.
+- **Health checks:** `/api/health` is available for platform health checks; cold-start behavior of free hosting tiers is a deployment consideration to verify on the hosting provider.
+- **Logging/errors:** centralized error handling avoids exposing raw database/provider details in API responses; provider errors are mapped to safe messages.
+
+## Related repository
+
+- **Client:** Next.js App Router frontend, role dashboards, booking/payment UI, and CaterPro Assistant chat. See the Client repository README for Client environment variables, architecture, scripts, and URL relationships.
