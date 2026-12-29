@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { MongoFilter } from "../../data/mongo-types.js";
+import { getEnvironment } from "../../config/env.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
@@ -21,6 +22,7 @@ import {
   assertCategoryDeletable,
   assertPackageDeletable,
   parseCategoryCreateInput,
+  parseCategoryImageUploadInput,
   parseCategoryUpdateInput,
 } from "./admin-catalog-rules.js";
 import {
@@ -73,6 +75,69 @@ adminCategoriesRouter.get(
           pagination: buildPaginationMeta(pagination!.page, pagination!.limit, total),
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+adminCategoriesRouter.post(
+  "/categories/upload-image",
+  requireAuth,
+  requireRole("Admin"),
+  async (req, res, next) => {
+    try {
+      const input = parseCategoryImageUploadInput(req.body);
+      const { imgbbApiKey } = getEnvironment();
+      if (!imgbbApiKey) {
+        throw new ApiError(
+          503,
+          "UPSTREAM_ERROR",
+          "Image upload is not configured. Add IMGBB_API_KEY to the Server environment.",
+        );
+      }
+
+      const form = new FormData();
+      form.append("image", input.base64);
+
+      const response = await fetch(
+        `https://api.imgbb.com/1/upload?key=${encodeURIComponent(imgbbApiKey)}`,
+        {
+          method: "POST",
+          body: form,
+          signal: AbortSignal.timeout(20_000),
+        },
+      ).catch(() => {
+        throw new ApiError(
+          502,
+          "UPSTREAM_ERROR",
+          "ImgBB could not be reached. Please try again.",
+        );
+      });
+
+      const payload: unknown = await response.json().catch(() => null);
+      const record =
+        typeof payload === "object" && payload !== null
+          ? (payload as { success?: unknown; data?: unknown })
+          : null;
+      const data =
+        record && typeof record.data === "object" && record.data !== null
+          ? (record.data as { url?: unknown })
+          : null;
+      const url =
+        data && typeof data.url === "string" && data.url.startsWith("https://")
+          ? data.url
+          : null;
+
+      if (!response.ok || record?.success !== true || !url || url.length > 1000) {
+        throw new ApiError(
+          502,
+          "UPSTREAM_ERROR",
+          "ImgBB rejected the image upload. Please try a different image.",
+        );
+      }
+
+      sendSuccess(res, { url });
     } catch (error) {
       next(error);
     }

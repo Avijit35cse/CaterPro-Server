@@ -16,7 +16,10 @@ import type {
   UserProfileDocument,
   UserRole,
 } from "./user.types.js";
-import { buildManagerActivationFilter } from "./admin-user-rules.js";
+import {
+  buildManagerActivationFilter,
+  resolveRoleActivationState,
+} from "./admin-user-rules.js";
 
 export interface UserRepoDeps {
   readonly session?: ClientSession;
@@ -206,11 +209,27 @@ export async function setRoleById(
   deps?: UserRepoDeps,
 ): Promise<StoredUserDocument | null> {
   const collection = await getUsersCollection();
+  const existing = await collection.findOne({ _id: userId }, withSession(deps));
+  if (!existing) {
+    return null;
+  }
+
+  const nextActivation = resolveRoleActivationState(existing, role);
+  const setFields: Partial<UserDocument> & { updatedAt: Date } = {
+    role: nextActivation.role,
+    updatedAt,
+    ...(nextActivation.managerActive !== undefined
+      ? { managerActive: nextActivation.managerActive }
+      : {}),
+  };
+  const unsetFields: Record<string, ""> = {};
+  if (nextActivation.managerActive === undefined) {
+    unsetFields.managerActive = "";
+  }
+
   const updateDocument: MongoUpdate<UserDocument> = {
-    $set: {
-      role,
-      updatedAt,
-    },
+    $set: setFields,
+    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
   };
 
   return collection.findOneAndUpdate(
@@ -225,9 +244,8 @@ export async function setRoleById(
 
 /**
  * Admin-controlled manager activation/deactivation. Only Catering Manager
- * accounts may be toggled; session/JWT effects remain PENDING (SRS 8.3),
- * so the stored flag is exposed to Admin management views without inventing
- * unconfirmed authorization side effects.
+ * accounts may be toggled. requireAuth denies authenticated access while the
+ * stored flag is explicitly false; reactivation takes effect on the next request.
  */
 export async function setManagerActiveById(
   userId: ObjectId,

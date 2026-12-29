@@ -119,28 +119,35 @@ export async function updatePackageById(
   deps?: PackageRepoDeps,
 ): Promise<StoredPackageDocument | null> {
   const collection = await getPackagesCollection();
+  const setFields: Partial<PackageDocument> & { updatedAt: Date } = {
+    updatedAt,
+    ...(update.categoryId !== undefined ? { categoryId: update.categoryId } : {}),
+    ...(update.name !== undefined ? { name: update.name } : {}),
+    ...(update.shortDescription !== undefined
+      ? { shortDescription: update.shortDescription }
+      : {}),
+    ...(update.description !== undefined ? { description: update.description } : {}),
+    ...(update.images !== undefined ? { images: update.images } : {}),
+    ...(update.pricePerPerson !== undefined
+      ? { pricePerPerson: update.pricePerPerson }
+      : {}),
+    ...(update.minimumGuestCount !== undefined
+      ? { minimumGuestCount: update.minimumGuestCount }
+      : {}),
+    ...(update.menuItems !== undefined ? { menuItems: update.menuItems } : {}),
+    ...(update.additionalInformation !== undefined &&
+    update.additionalInformation !== ""
+      ? { additionalInformation: update.additionalInformation }
+      : {}),
+    ...(update.isFeatured !== undefined ? { isFeatured: update.isFeatured } : {}),
+  };
+  const unsetFields: Record<string, ""> = {};
+  if (update.additionalInformation === "") {
+    unsetFields.additionalInformation = "";
+  }
   const updateDocument: MongoUpdate<PackageDocument> = {
-    $set: {
-      updatedAt,
-      ...(update.categoryId !== undefined ? { categoryId: update.categoryId } : {}),
-      ...(update.name !== undefined ? { name: update.name } : {}),
-      ...(update.shortDescription !== undefined
-        ? { shortDescription: update.shortDescription }
-        : {}),
-      ...(update.description !== undefined ? { description: update.description } : {}),
-      ...(update.images !== undefined ? { images: update.images } : {}),
-      ...(update.pricePerPerson !== undefined
-        ? { pricePerPerson: update.pricePerPerson }
-        : {}),
-      ...(update.minimumGuestCount !== undefined
-        ? { minimumGuestCount: update.minimumGuestCount }
-        : {}),
-      ...(update.menuItems !== undefined ? { menuItems: update.menuItems } : {}),
-      ...(update.additionalInformation !== undefined
-        ? { additionalInformation: update.additionalInformation }
-        : {}),
-      ...(update.isFeatured !== undefined ? { isFeatured: update.isFeatured } : {}),
-    },
+    $set: setFields,
+    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
   };
 
   return collection.findOneAndUpdate({ _id: packageId }, updateDocument, {
@@ -157,27 +164,34 @@ export async function updatePackageByIdForManager(
   deps?: PackageRepoDeps,
 ): Promise<StoredPackageDocument | null> {
   const collection = await getPackagesCollection();
+  const setFields: Partial<PackageDocument> & { updatedAt: Date } = {
+    updatedAt,
+    ...(update.categoryId !== undefined ? { categoryId: update.categoryId } : {}),
+    ...(update.name !== undefined ? { name: update.name } : {}),
+    ...(update.shortDescription !== undefined
+      ? { shortDescription: update.shortDescription }
+      : {}),
+    ...(update.description !== undefined ? { description: update.description } : {}),
+    ...(update.images !== undefined ? { images: update.images } : {}),
+    ...(update.pricePerPerson !== undefined
+      ? { pricePerPerson: update.pricePerPerson }
+      : {}),
+    ...(update.minimumGuestCount !== undefined
+      ? { minimumGuestCount: update.minimumGuestCount }
+      : {}),
+    ...(update.menuItems !== undefined ? { menuItems: update.menuItems } : {}),
+    ...(update.additionalInformation !== undefined &&
+    update.additionalInformation !== ""
+      ? { additionalInformation: update.additionalInformation }
+      : {}),
+  };
+  const unsetFields: Record<string, ""> = {};
+  if (update.additionalInformation === "") {
+    unsetFields.additionalInformation = "";
+  }
   const updateDocument: MongoUpdate<PackageDocument> = {
-    $set: {
-      updatedAt,
-      ...(update.categoryId !== undefined ? { categoryId: update.categoryId } : {}),
-      ...(update.name !== undefined ? { name: update.name } : {}),
-      ...(update.shortDescription !== undefined
-        ? { shortDescription: update.shortDescription }
-        : {}),
-      ...(update.description !== undefined ? { description: update.description } : {}),
-      ...(update.images !== undefined ? { images: update.images } : {}),
-      ...(update.pricePerPerson !== undefined
-        ? { pricePerPerson: update.pricePerPerson }
-        : {}),
-      ...(update.minimumGuestCount !== undefined
-        ? { minimumGuestCount: update.minimumGuestCount }
-        : {}),
-      ...(update.menuItems !== undefined ? { menuItems: update.menuItems } : {}),
-      ...(update.additionalInformation !== undefined
-        ? { additionalInformation: update.additionalInformation }
-        : {}),
-    },
+    $set: setFields,
+    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
   };
 
   return collection.findOneAndUpdate(

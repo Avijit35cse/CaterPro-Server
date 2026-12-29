@@ -74,6 +74,8 @@ export interface BookingPackageSnapshotMenuItemDocument {
   readonly description?: string;
   readonly foodCategory: string;
   readonly imageUrl?: string;
+  /** Informational item price snapshot in BDT; never part of the booking total. */
+  readonly price?: Decimal128;
 }
 
 /** Immutable manager business display snapshot stored inside `bookings.packageSnapshot`. */
@@ -181,6 +183,8 @@ export interface BookingPackageSnapshotMenuItemDto {
   readonly description?: string;
   readonly foodCategory: string;
   readonly imageUrl?: string;
+  /** Informational item price snapshot in BDT; never part of the booking total. */
+  readonly price?: PendingSerializedMoney;
 }
 
 /** JSON-safe snapshot manager business DTO (no raw BSON). */

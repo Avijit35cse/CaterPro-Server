@@ -71,6 +71,7 @@ function toPublicMenuItemDto(item: PackageMenuItemDocument): PackageMenuItemDto 
     ...(item.description !== undefined ? { description: item.description } : {}),
     foodCategory: item.foodCategory,
     ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+    ...(item.price !== undefined ? { price: item.price.toString() } : {}),
   };
 }
 

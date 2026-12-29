@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Router, type Request } from "express";
-import { Int32 } from "mongodb";
+import { Int32, type ObjectId } from "mongodb";
 import type { MongoFilter } from "../../data/mongo-types.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
@@ -37,12 +37,14 @@ import {
   updateConfirmedBookingEventProgressByIdForManager,
 } from "./booking.repository.js";
 import {
+  buildAdminBookingFilter,
   calculateBookingTotal,
   getNextEventProgress,
   isBookingCancellable,
   isBookingDecidable,
   parseBookingCreationInput,
   resolveBookingDecision,
+  validateEventDateRange,
 } from "./booking-rules.js";
 import {
   BOOKING_STATUSES,
@@ -216,6 +218,7 @@ bookingsRouter.post(
             ...(item.description !== undefined ? { description: item.description } : {}),
             foodCategory: item.foodCategory,
             ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+            ...(item.price !== undefined ? { price: item.price } : {}),
           })),
           ...(manager?.businessProfile
             ? {
@@ -368,29 +371,13 @@ adminBookingsRouter.get(
       const eventDateFrom = parseIsoDate(req.query.eventDateFrom, "eventDateFrom", {}, details);
       const eventDateTo = parseIsoDate(req.query.eventDateTo, "eventDateTo", {}, details);
       const customerName = parseString(req.query.customerName, "customerName", { maxLength: 120 }, details);
+      validateEventDateRange(eventDateFrom, eventDateTo, details);
       throwIfInvalid(details);
 
-      const conditions: MongoFilter<BookingDocument>[] = [];
-      if (bookingStatus) conditions.push({ bookingStatus });
-      if (eventProgress) conditions.push({ eventProgress });
-      if (paymentOutcome) conditions.push({ bookingPaymentOutcome: paymentOutcome });
-      if (eventDateFrom || eventDateTo) {
-        const eventDate: { $gte?: Date; $lte?: Date } = {};
-        if (eventDateFrom) eventDate.$gte = eventDateFrom;
-        if (eventDateTo) eventDate.$lte = eventDateTo;
-        conditions.push({ "event.eventDate": eventDate });
-      }
-      if (customerName) {
-        conditions.push({
-          "customerSnapshot.name": {
-            $regex: customerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-            $options: "i",
-          },
-        });
-      }
-      if (req.query.managerId !== undefined) {
-        conditions.push({ managerId: parseObjectIdParam(req.query.managerId, "managerId") });
-      }
+      const managerId =
+        req.query.managerId !== undefined
+          ? parseObjectIdParam(req.query.managerId, "managerId")
+          : undefined;
       const attemptStatus = parseEnumValue(
         req.query.attemptStatus,
         "attemptStatus",
@@ -398,16 +385,28 @@ adminBookingsRouter.get(
         details,
       );
       throwIfInvalid(details);
+
+      let bookingIdsForAttemptStatus: ObjectId[] | undefined;
       if (attemptStatus) {
         const matching = await listPaymentAttempts({
           filter: { attemptStatus },
           pagination: { skip: 0, limit: 10_000 },
         });
-        conditions.push({ _id: { $in: matching.map((attempt) => attempt.bookingId) } });
+        bookingIdsForAttemptStatus = matching.map((attempt) => attempt.bookingId);
       }
 
-      const filter: MongoFilter<BookingDocument> =
-        conditions.length === 0 ? {} : conditions.length === 1 ? conditions[0]! : { $and: conditions };
+      const filter = buildAdminBookingFilter({
+        ...(bookingStatus ? { bookingStatus } : {}),
+        ...(eventProgress ? { eventProgress } : {}),
+        ...(paymentOutcome ? { paymentOutcome } : {}),
+        ...(eventDateFrom ? { eventDateFrom } : {}),
+        ...(eventDateTo ? { eventDateTo } : {}),
+        ...(customerName ? { customerName } : {}),
+        ...(managerId ? { managerId } : {}),
+        ...(bookingIdsForAttemptStatus !== undefined
+          ? { bookingIdsForAttemptStatus }
+          : {}),
+      });
       const [bookings, total] = await Promise.all([
         listBookings({ filter, pagination: pagination!.options }),
         countBookings(filter),

@@ -22,6 +22,8 @@ export interface PackageMenuItemDocument {
   readonly description?: string;
   readonly foodCategory: string;
   readonly imageUrl?: string;
+  /** Informational item price in BDT. Never summed into the package price. */
+  readonly price?: Decimal128;
 }
 
 /**
@@ -66,6 +68,8 @@ export interface PackageMenuItemDto {
   readonly description?: string;
   readonly foodCategory: string;
   readonly imageUrl?: string;
+  /** Informational item price in BDT. Never summed into the package price. */
+  readonly price?: PendingSerializedMoney;
 }
 
 /**

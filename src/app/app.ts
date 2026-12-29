@@ -34,7 +34,7 @@ export function createApp(): Express {
   // Therefore, mount it before express.json().
   app.all("/api/auth/*splat", toNodeHandler(getAuth()));
 
-  app.use(express.json());
+  app.use(express.json({ limit: "10mb" }));
 
   registerRoutes(app);
 

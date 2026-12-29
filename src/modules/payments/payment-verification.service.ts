@@ -24,6 +24,10 @@ import {
   setProviderValidationIdById,
 } from "./payment-attempt.repository.js";
 import type { StoredPaymentAttemptDocument } from "./payment-attempt.types.js";
+import {
+  isBookingEligibleForPayment,
+  paymentAttemptBelongsToBooking,
+} from "./payment-rules.js";
 
 export type SSLCommerzNotificationChannel = "success" | "fail" | "cancel" | "ipn";
 
@@ -91,6 +95,14 @@ async function confirmPaidAttempt(
     );
   }
 
+  if (!paymentAttemptBelongsToBooking(attempt, booking)) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "The payment attempt does not match the associated booking.",
+    );
+  }
+
   if (
     booking.bookingStatus !== "Confirmed" ||
     booking.eventProgress !== "Completed"
@@ -107,6 +119,14 @@ async function confirmPaidAttempt(
       attempt,
       settledNow: false,
     };
+  }
+
+  if (!isBookingEligibleForPayment(booking)) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "This booking already has a verified payment.",
+    );
   }
 
   const now = new Date();
@@ -263,6 +283,14 @@ async function settleFromValidatedReference(
     );
   }
 
+  if (!paymentAttemptBelongsToBooking(attempt, booking)) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "The payment attempt does not match the associated booking.",
+    );
+  }
+
   if (attempt.attemptStatus !== "Pending") {
     return {
       attempt,
@@ -273,6 +301,14 @@ async function settleFromValidatedReference(
           ? "already_paid"
           : "failed",
     };
+  }
+
+  if (!isBookingEligibleForPayment(booking)) {
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      "The booking is no longer eligible for payment settlement.",
+    );
   }
 
   // Always validate directly with the payment provider.

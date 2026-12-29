@@ -17,11 +17,13 @@ import {
   AI_SYSTEM_INSTRUCTION,
   buildAiPrompt,
   buildDeterministicFallback,
+  buildDeterministicPolicyAnswer,
   buildGroundedPackageReferences,
   createAiUpstreamError,
   evaluateCatalogPackages,
   parseBudgetAmount,
   parseChatMessages,
+  serializePackagePrice,
   validateAiReply,
   type AiCatalogPackage,
 } from "./ai-grounding.js";
@@ -38,15 +40,20 @@ interface GeminiProviderError {
   code?: string | number;
 }
 
-function toCatalogPackage(
+export function toCatalogPackage(
   pkg: StoredPackageDocument,
   categoryName: string,
-): AiCatalogPackage {
+): AiCatalogPackage | null {
+  const pricePerPerson = serializePackagePrice(pkg.pricePerPerson);
+  if (pricePerPerson === null) {
+    return null;
+  }
+
   return {
     id: pkg._id.toHexString(),
     name: pkg.name,
     categoryName,
-    pricePerPerson: pkg.pricePerPerson.toString(),
+    pricePerPerson,
     minimumGuestCount: Number(pkg.minimumGuestCount),
     shortDescription: pkg.shortDescription,
     description: pkg.description,
@@ -74,9 +81,11 @@ async function loadCatalog(): Promise<AiCatalogPackage[]> {
     }),
   );
 
-  return packages.map((pkg, index) =>
-    toCatalogPackage(pkg, categoryNames[index] ?? "Uncategorized"),
-  );
+  return packages
+    .map((pkg, index) =>
+      toCatalogPackage(pkg, categoryNames[index] ?? "Uncategorized"),
+    )
+    .filter((pkg): pkg is AiCatalogPackage => pkg !== null);
 }
 
 /**
@@ -140,6 +149,19 @@ aiRouter.post("/chat", aiRateLimit, async (req, res, next) => {
 
     throwIfInvalid(details);
 
+    const lastUserMessage = messages[messages.length - 1]?.content ?? "";
+    const policyReply = buildDeterministicPolicyAnswer(lastUserMessage);
+
+    if (policyReply) {
+      const catalog = await loadCatalog();
+      sendSuccess(res, {
+        reply: policyReply,
+        groundedPackageReferences: [],
+        catalogEmpty: catalog.length === 0,
+      });
+      return;
+    }
+
     const { geminiApiKey } = getEnvironment();
 
     if (!geminiApiKey) {
@@ -152,7 +174,6 @@ aiRouter.post("/chat", aiRateLimit, async (req, res, next) => {
       ...(budgetAmount !== undefined ? { budgetAmount } : {}),
     });
     const eligiblePackages = evaluated.eligible;
-    const lastUserMessage = messages[messages.length - 1]?.content ?? "";
     const catalogEmpty = catalog.length === 0;
 
     const constraints = {

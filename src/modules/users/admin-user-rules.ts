@@ -15,6 +15,44 @@ const MANAGER_ACCESS_DECISION_BODY_KEYS = ["decision"] as const;
 export const MANAGER_ACCESS_DECISION_VALUES = ["Approved", "Rejected"] as const;
 export type ManagerAccessDecision = (typeof MANAGER_ACCESS_DECISION_VALUES)[number];
 
+export interface RoleActivationState {
+  readonly role: UserRole;
+  readonly managerActive?: boolean;
+}
+
+export interface ResolvedRoleActivationState {
+  readonly role: UserRole;
+  readonly managerActive?: boolean;
+}
+
+/**
+ * Resolves how role changes affect the Manager activation flag.
+ *
+ * - Non-manager target roles always clear any previous `managerActive` state.
+ * - Promoting a non-manager into Catering Manager explicitly activates the account.
+ * - Re-applying Catering Manager to an already-Manager account preserves the
+ *   existing activation state, including legacy absence for undeactivated managers.
+ */
+export function resolveRoleActivationState(
+  current: RoleActivationState,
+  nextRole: UserRole,
+): ResolvedRoleActivationState {
+  if (nextRole !== "Catering Manager") {
+    return { role: nextRole };
+  }
+
+  if (current.role === "Catering Manager") {
+    return {
+      role: nextRole,
+      ...(current.managerActive !== undefined
+        ? { managerActive: current.managerActive }
+        : {}),
+    };
+  }
+
+  return { role: nextRole, managerActive: true };
+}
+
 /**
  * Manager activation/deactivation must only target Catering Manager accounts;
  * Customer/Admin targets are rejected with 404 rather than silently updated.

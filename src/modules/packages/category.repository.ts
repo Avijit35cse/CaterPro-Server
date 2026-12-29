@@ -95,11 +95,27 @@ export async function updateCategoryById(
   deps?: CategoryRepoDeps,
 ): Promise<StoredCategoryDocument | null> {
   const collection = await getCategoriesCollection();
+  const setFields: Partial<CategoryDocument> & { updatedAt: Date } = {
+    updatedAt,
+    ...(update.name !== undefined ? { name: update.name } : {}),
+    ...(update.description !== undefined && update.description !== ""
+      ? { description: update.description }
+      : {}),
+    ...(update.imageOrIcon !== undefined && update.imageOrIcon !== ""
+      ? { imageOrIcon: update.imageOrIcon }
+      : {}),
+  };
+  const unsetFields: Record<string, ""> = {};
+  if (update.description === "") {
+    unsetFields.description = "";
+  }
+  if (update.imageOrIcon === "") {
+    unsetFields.imageOrIcon = "";
+  }
+
   const updateDocument: MongoUpdate<CategoryDocument> = {
-    $set: {
-      ...update,
-      updatedAt,
-    },
+    $set: setFields,
+    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
   };
 
   return collection.findOneAndUpdate(

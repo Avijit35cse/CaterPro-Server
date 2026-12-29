@@ -8,6 +8,12 @@ import {
 import { getEnvironment } from "../config/env.js";
 import { ensureCustomerProfileForAuthUser, findUserByAuthUserId } from "../modules/users/user.repository.js";
 import { ApiError } from "../utils/api-error.js";
+import {
+  getBearerToken,
+  getVerifiedSubject,
+  isInactiveManagerAccount,
+  readProfileRecoveryClaims,
+} from "./auth-rules.js";
 
 const environment = getEnvironment();
 
@@ -28,23 +34,13 @@ export const requireAuth: RequestHandler = async (
   next,
 ) => {
   try {
-    const authorization = req.get("authorization");
-
-    if (!authorization?.startsWith("Bearer ")) {
-      throw new ApiError(
-        401,
-        "UNAUTHORIZED",
-        "Authentication is required.",
-      );
-    }
-
-    const token = authorization.slice("Bearer ".length).trim();
+    const token = getBearerToken(req.get("authorization"));
 
     if (!token) {
       throw new ApiError(
         401,
         "UNAUTHORIZED",
-        "Authentication token is missing.",
+        "Authentication is required.",
       );
     }
 
@@ -74,7 +70,7 @@ export const requireAuth: RequestHandler = async (
       throw error;
     }
 
-    const authUserId = payload.sub;
+    const authUserId = getVerifiedSubject(payload);
 
     if (!authUserId) {
       throw new ApiError(
@@ -90,15 +86,8 @@ export const requireAuth: RequestHandler = async (
     // Recover a missing application profile using only verified
     // Better Auth JWT claims. Existing profiles are never overwritten.
     if (!applicationUser) {
-      const email = payload.email;
-      const name = payload.name;
-
-      if (
-        typeof email !== "string" ||
-        email.trim().length === 0 ||
-        typeof name !== "string" ||
-        name.trim().length === 0
-      ) {
+      const recovery = readProfileRecoveryClaims(payload);
+      if (!recovery) {
         throw new ApiError(
           401,
           "UNAUTHORIZED",
@@ -108,8 +97,16 @@ export const requireAuth: RequestHandler = async (
 
       applicationUser = await ensureCustomerProfileForAuthUser(
         authUserId,
-        email,
-        name,
+        recovery.email,
+        recovery.name,
+      );
+    }
+
+    if (isInactiveManagerAccount(applicationUser)) {
+      throw new ApiError(
+        403,
+        "FORBIDDEN",
+        "This Catering Manager account is inactive. Contact an Admin to reactivate it.",
       );
     }
 

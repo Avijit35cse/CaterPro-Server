@@ -44,13 +44,13 @@ import {
   findPaymentAttemptByIdForManager,
   findPaymentAttemptByInternalTransactionId,
   listPaymentAttempts,
-  markPendingPaymentAttemptFailedById,
   setProviderSessionIdById,
 } from "./payment-attempt.repository.js";
 import {
   PAYMENT_ATTEMPT_STATUSES,
   type PaymentAttemptDocument,
 } from "./payment-attempt.types.js";
+import { isBookingEligibleForPayment } from "./payment-rules.js";
 import {
   processSSLCommerzNotification,
   refreshAttemptFromSSLCommerz,
@@ -349,11 +349,7 @@ bookingPaymentAttemptsRouter.post(
         );
       }
 
-      if (
-        booking.bookingStatus !== "Confirmed" ||
-        booking.eventProgress !== "Completed" ||
-        booking.bookingPaymentOutcome === "Paid"
-      ) {
+      if (!isBookingEligibleForPayment(booking)) {
         throw new ApiError(
           409,
           "CONFLICT",
@@ -416,6 +412,24 @@ bookingPaymentAttemptsRouter.post(
         }
       }
 
+      if (parseBdtToPoisha(booking.pricingSnapshot.totalAmount.toString()) === null) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "The booking amount is outside the supported SSLCommerz BDT range.",
+        );
+      }
+
+      const customer = await findUserById(customerId);
+      const contactNumber = customer?.profile?.contactNumber?.trim();
+      if (!contactNumber || !customer?.email) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "Update your profile with a contact number and email before starting an SSLCommerz payment.",
+        );
+      }
+
       const now = new Date();
 
       const internalTransactionId =
@@ -434,24 +448,6 @@ bookingPaymentAttemptsRouter.post(
         createdAt: now,
         updatedAt: now,
       });
-
-      if (
-        parseBdtToPoisha(attempt.amount.toString()) === null
-      ) {
-        await markPendingPaymentAttemptFailedById(
-          attempt._id,
-          {
-            failedAt: new Date(),
-            updatedAt: new Date(),
-          },
-        );
-
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "The booking amount is outside the supported SSLCommerz BDT range.",
-        );
-      }
 
       const descriptor = await initiateSSLCommerzCheckout(
         attempt._id,

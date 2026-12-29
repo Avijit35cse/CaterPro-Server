@@ -35,6 +35,7 @@ export interface ServerEnvironment {
   /** Public HTTPS origin used to build SSLCommerz callback/IPN URLs. */
   readonly sslCommerzCallbackBaseUrl?: string;
   readonly geminiApiKey?: string;
+  readonly imgbbApiKey?: string;
 }
 
 let cachedEnvironment: ServerEnvironment | null = null;
@@ -169,6 +170,7 @@ export function getEnvironment(): ServerEnvironment {
   const sslCommerzIsLive = parseBoolean("SSLCOMMERZ_IS_LIVE", false);
   const sslCommerzCallbackBaseUrl = readOptionalUrl("SSLCOMMERZ_CALLBACK_BASE_URL");
   const geminiApiKey = readOptionalValue("GEMINI_API_KEY");
+  const imgbbApiKey = readOptionalValue("IMGBB_API_KEY");
 
   cachedEnvironment = {
     port: parsePort(),
@@ -183,6 +185,7 @@ export function getEnvironment(): ServerEnvironment {
     sslCommerzIsLive,
     ...(sslCommerzCallbackBaseUrl ? { sslCommerzCallbackBaseUrl } : {}),
     ...(geminiApiKey ? { geminiApiKey } : {}),
+    ...(imgbbApiKey ? { imgbbApiKey } : {}),
   };
 
   return cachedEnvironment;

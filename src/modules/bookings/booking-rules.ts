@@ -1,4 +1,5 @@
 import { Decimal128, ObjectId } from "mongodb";
+import type { MongoFilter } from "../../data/mongo-types.js";
 import type { ApiErrorDetail } from "../../types/api.js";
 import {
   OBJECT_ID_PATTERN,
@@ -8,7 +9,12 @@ import {
   parseString,
   throwIfInvalid,
 } from "../shared/validation.js";
-import type { BookingStatus, EventProgress } from "./booking.types.js";
+import type {
+  BookingDocument,
+  BookingPaymentOutcome,
+  BookingStatus,
+  EventProgress,
+} from "./booking.types.js";
 
 export interface ParsedBookingCreationInput {
   readonly packageId: ObjectId;
@@ -202,4 +208,72 @@ export function buildConfirmedEventProgressFilter(
     bookingStatus: "Confirmed" as const,
     eventProgress: expectedEventProgress,
   };
+}
+
+export interface AdminBookingFilterInput {
+  readonly bookingStatus?: BookingStatus;
+  readonly eventProgress?: EventProgress;
+  readonly paymentOutcome?: BookingPaymentOutcome;
+  readonly eventDateFrom?: Date;
+  readonly eventDateTo?: Date;
+  readonly customerName?: string;
+  readonly managerId?: ObjectId;
+  readonly bookingIdsForAttemptStatus?: readonly ObjectId[];
+}
+
+/** Builds the backend MongoDB filter for Admin booking search/filter queries. */
+export function buildAdminBookingFilter(
+  input: AdminBookingFilterInput,
+): MongoFilter<BookingDocument> {
+  const conditions: MongoFilter<BookingDocument>[] = [];
+
+  if (input.bookingStatus) {
+    conditions.push({ bookingStatus: input.bookingStatus });
+  }
+  if (input.eventProgress) {
+    conditions.push({ eventProgress: input.eventProgress });
+  }
+  if (input.paymentOutcome) {
+    conditions.push({ bookingPaymentOutcome: input.paymentOutcome });
+  }
+  if (input.eventDateFrom || input.eventDateTo) {
+    const eventDate: { $gte?: Date; $lte?: Date } = {};
+    if (input.eventDateFrom) eventDate.$gte = input.eventDateFrom;
+    if (input.eventDateTo) eventDate.$lte = input.eventDateTo;
+    conditions.push({ "event.eventDate": eventDate });
+  }
+  if (input.customerName) {
+    conditions.push({
+      "customerSnapshot.name": {
+        $regex: input.customerName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        $options: "i",
+      },
+    });
+  }
+  if (input.managerId) {
+    conditions.push({ managerId: input.managerId });
+  }
+  if (input.bookingIdsForAttemptStatus !== undefined) {
+    conditions.push({ _id: { $in: [...input.bookingIdsForAttemptStatus] } });
+  }
+
+  return conditions.length === 0
+    ? {}
+    : conditions.length === 1
+      ? conditions[0]!
+      : { $and: conditions };
+}
+
+/** Ensures an event-date filter range is ordered when both bounds are supplied. */
+export function validateEventDateRange(
+  from: Date | undefined,
+  to: Date | undefined,
+  details: ApiErrorDetail[],
+): void {
+  if (from && to && from.getTime() > to.getTime()) {
+    details.push({
+      field: "eventDateTo",
+      message: "Must be on or after eventDateFrom.",
+    });
+  }
 }

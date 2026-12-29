@@ -69,9 +69,10 @@ export interface UserDocument extends AuditTimestampsDocument {
   readonly profile?: UserProfileDocument;
   readonly businessProfile?: ManagerBusinessProfileDocument;
   /**
-   * Optional / reserved for Admin activation/deactivation of Catering Manager accounts.
-   * Exact storage, session, authorization, and deactivation effects remain PENDING
-   * (FR-ADM-002, A L369, SRS 8.3).
+   * Admin-controlled activation flag for Catering Manager accounts.
+   * Explicit `false` denies authenticated access in requireAuth. Legacy Manager
+   * records without this field remain allowed until explicitly deactivated;
+   * authentication never mutates the stored value.
    */
   readonly managerActive?: boolean;
   /** Reserved Admin role-change audit metadata; exact fields remain PENDING. */

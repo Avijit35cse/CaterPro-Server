@@ -128,6 +128,7 @@ export function toPackageDto(pkg: StoredPackageDocument): PackageDto {
     ...(item.description !== undefined ? { description: item.description } : {}),
     foodCategory: item.foodCategory,
     ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+    ...(item.price !== undefined ? { price: moneyToString(item.price) } : {}),
   }));
 
   return {
@@ -182,6 +183,7 @@ export function toBookingDto(booking: StoredBookingDocument): BookingDto {
       ...(item.description !== undefined ? { description: item.description } : {}),
       foodCategory: item.foodCategory,
       ...(item.imageUrl !== undefined ? { imageUrl: item.imageUrl } : {}),
+      ...(item.price !== undefined ? { price: moneyToString(item.price) } : {}),
     })),
     ...(booking.packageSnapshot.managerBusiness
       ? { managerBusiness: { ...booking.packageSnapshot.managerBusiness } }

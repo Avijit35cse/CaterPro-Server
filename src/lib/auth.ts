@@ -47,6 +47,7 @@ function createAuth(database: Db, mongoClient: MongoClient) {
 
     emailAndPassword: {
       enabled: true,
+      revokeSessionsOnPasswordReset: true,
     },
 
     ...(environment.googleClientId && environment.googleClientSecret
