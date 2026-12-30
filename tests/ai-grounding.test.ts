@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Decimal128, ObjectId } from "mongodb";
 import type { ApiErrorDetail } from "../src/types/api.js";
-import { toCatalogPackage } from "../src/modules/ai/ai.routes.js";
+import {
+  toCatalogPackage,
+  toEligibleCatalogPackages,
+} from "../src/modules/ai/ai.routes.js";
 import {
   AI_SAFE_ERROR_MESSAGES,
   AI_SYSTEM_INSTRUCTION,
@@ -37,6 +40,8 @@ const ROYAL_WEDDING: AiCatalogPackage = {
   description: "Full wedding catering service",
   additionalInformation: "Includes service team and tableware",
   isFeatured: true,
+  availabilityStatus: "Available",
+  visibility: "Visible",
   menuItems: [
     {
       name: "Kacchi Biryani",
@@ -56,6 +61,8 @@ const CORPORATE_LUNCH: AiCatalogPackage = {
   shortDescription: "Office lunch boxes",
   description: "Delivered office lunch",
   isFeatured: false,
+  availabilityStatus: "Available",
+  visibility: "Visible",
   menuItems: [{ name: "Chicken Curry", foodCategory: "Main Course" }],
 };
 
@@ -69,7 +76,10 @@ const SYNTHETIC_STRIPE_KEY = [
   "ab", "cd", "ef", "gh", "ij", "kl", "mn", "op",
 ].join("");
 
-function makeStoredPackage(price?: unknown): StoredPackageDocument {
+function makeStoredPackage(
+  price?: unknown,
+  overrides: Record<string, unknown> = {},
+): StoredPackageDocument {
   const base: Record<string, unknown> = {
     _id: new ObjectId("bbbbbbbbbbbbbbbbbbbbbbbb"),
     name: "Converted Package",
@@ -77,6 +87,7 @@ function makeStoredPackage(price?: unknown): StoredPackageDocument {
     shortDescription: "Short description",
     description: "Description",
     menuItems: [],
+    ...overrides,
   };
   if (price !== undefined) {
     base.pricePerPerson = price;
@@ -193,7 +204,7 @@ test("validateAiReply accepts grounded package and price mentions with availabil
 test("validateAiReply accepts grounded recommendation and verified FAQ disclaimers", () => {
   const reply =
     "I recommend Royal Wedding Feast for your wedding. " +
-    "Availability is not defined in the platform rules, so a booking is not confirmed here. " +
+    "Availability for a specific date cannot be confirmed here, so a booking is not confirmed yet. " +
     "Payment is only marked Paid after backend verification.";
 
   const result = validateAiReply(reply, {
@@ -623,6 +634,107 @@ test("toCatalogPackage safely rejects missing prices and preserves valid Decimal
   );
   assert.ok(converted);
   assert.equal(converted.pricePerPerson, "1200.50");
+  assert.equal(converted.availabilityStatus, "Available");
+  assert.equal(converted.visibility, "Visible");
+});
+
+test("AI catalog includes only public and available packages", () => {
+  const publicAvailable = makeStoredPackage(Decimal128.fromString("1200"), {
+    _id: new ObjectId("111111111111111111111111"),
+    name: "Public Available Feast",
+    visibility: "Visible",
+    availabilityStatus: "Available",
+  });
+  const hidden = makeStoredPackage(Decimal128.fromString("999"), {
+    _id: new ObjectId("222222222222222222222222"),
+    name: "Hidden Secret Feast",
+    visibility: "Hidden",
+    availabilityStatus: "Available",
+  });
+  const unavailable = makeStoredPackage(Decimal128.fromString("888"), {
+    _id: new ObjectId("333333333333333333333333"),
+    name: "Paused Feast",
+    visibility: "Visible",
+    availabilityStatus: "Unavailable",
+  });
+  const hiddenUnavailable = makeStoredPackage(Decimal128.fromString("777"), {
+    _id: new ObjectId("444444444444444444444444"),
+    name: "Hidden Paused Feast",
+    visibility: "Hidden",
+    availabilityStatus: "Unavailable",
+  });
+  const legacyDefaults = makeStoredPackage(Decimal128.fromString("800"), {
+    _id: new ObjectId("555555555555555555555555"),
+    name: "Legacy Default Feast",
+  });
+
+  const eligible = toEligibleCatalogPackages(
+    [publicAvailable, hidden, unavailable, hiddenUnavailable, legacyDefaults],
+    ["Public", "Hidden", "Unavailable", "Hidden Paused", "Legacy"],
+  );
+
+  assert.deepEqual(
+    eligible.map((pkg) => pkg.name),
+    ["Public Available Feast", "Legacy Default Feast"],
+  );
+  assert.equal(eligible[0]?.availabilityStatus, "Available");
+  assert.equal(eligible[0]?.visibility, "Visible");
+  assert.equal(eligible[1]?.availabilityStatus, "Available");
+  assert.equal(eligible[1]?.visibility, "Visible");
+
+  assert.equal(toCatalogPackage(hidden, "Hidden"), null);
+  assert.equal(toCatalogPackage(unavailable, "Unavailable"), null);
+  assert.equal(toCatalogPackage(hiddenUnavailable, "Hidden Paused"), null);
+});
+
+test("AI prompt and reply validation cannot recommend packages excluded from the filtered catalog", () => {
+  const publicAvailable = makeStoredPackage(Decimal128.fromString("1200"), {
+    _id: new ObjectId("666666666666666666666666"),
+    name: "Public Available Feast",
+    visibility: "Visible",
+    availabilityStatus: "Available",
+    minimumGuestCount: 20,
+  });
+  const hidden = makeStoredPackage(Decimal128.fromString("999"), {
+    _id: new ObjectId("777777777777777777777777"),
+    name: "Hidden Secret Feast",
+    visibility: "Hidden",
+    availabilityStatus: "Available",
+    minimumGuestCount: 20,
+  });
+  const unavailable = makeStoredPackage(Decimal128.fromString("888"), {
+    _id: new ObjectId("888888888888888888888888"),
+    name: "Paused Feast",
+    visibility: "Visible",
+    availabilityStatus: "Unavailable",
+    minimumGuestCount: 20,
+  });
+
+  const filtered = toEligibleCatalogPackages(
+    [publicAvailable, hidden, unavailable],
+    ["Public", "Hidden", "Unavailable"],
+  );
+  assert.deepEqual(filtered.map((pkg) => pkg.name), ["Public Available Feast"]);
+
+  const prompt = buildAiPrompt({
+    packages: filtered,
+    messages: [{ role: "user", content: "Recommend a package for 40 guests." }],
+  });
+  assert.ok(prompt.includes("Public Available Feast"));
+  assert.equal(prompt.includes("Hidden Secret Feast"), false);
+  assert.equal(prompt.includes("Paused Feast"), false);
+
+  const hiddenReply = validateAiReply(
+    "I recommend Hidden Secret Feast at 999 BDT per person.",
+    { eligiblePackages: filtered, allPackages: filtered },
+  );
+  assert.equal(hiddenReply.valid, false);
+
+  const unavailableReply = validateAiReply(
+    "I recommend Paused Feast at 888 BDT per person.",
+    { eligiblePackages: filtered, allPackages: filtered },
+  );
+  assert.equal(unavailableReply.valid, false);
 });
 
 test("validateAiReply rejects packages excluded by constraints", () => {
@@ -823,8 +935,27 @@ test("deterministic FAQ answers use verified project rules only", () => {
   assert.ok(booking?.includes("Confirmed"));
 
   const availability = buildDeterministicFaqAnswer("Is this package available?");
-  assert.ok(availability?.includes("not defined in the current project rules"));
-  assert.ok(availability?.includes("cannot be confirmed"));
+  assert.ok(availability?.includes("Catering Managers control"));
+  assert.ok(availability?.includes("Packages marked Hidden are excluded"));
+  assert.ok(
+    availability?.includes(
+      "Packages marked Unavailable remain publicly listed but cannot accept new booking requests",
+    ),
+  );
+  assert.ok(availability?.includes("cannot confirm availability"));
+  assert.equal(availability?.includes("not defined in the current project rules"), false);
+});
+
+test("platform FAQ facts describe the implemented visibility and availability rules", () => {
+  const facts = PLATFORM_FAQ_FACTS.join(" ");
+  assert.equal(facts.includes("not defined in the current project rules"), false);
+  assert.ok(facts.includes("Packages marked Hidden are excluded"));
+  assert.ok(
+    facts.includes(
+      "Packages marked Unavailable remain publicly listed but cannot accept new booking requests",
+    ),
+  );
+  assert.ok(facts.includes("cannot confirm availability"));
 });
 
 test("policy resolver enforces full payment only and rejects advance, partial, and installment claims", () => {
@@ -1050,8 +1181,10 @@ test("policy resolver keeps explicit date and package availability policy questi
     const answer = buildDeterministicPolicyAnswer(query);
     assert.ok(answer, `expected availability answer for: ${query}`);
     assert.deepEqual(detectPolicyTopics(query), ["availability"]);
-    assert.ok(answer.includes("not defined in the current project rules"));
-    assert.ok(answer.includes("cannot be confirmed"));
+    assert.ok(answer.includes("Catering Managers control"));
+    assert.ok(answer.includes("Packages marked Hidden are excluded"));
+    assert.ok(answer.includes("cannot confirm availability"));
+    assert.equal(answer.includes("not defined in the current project rules"), false);
   }
 });
 

@@ -10,6 +10,7 @@ import {
 import { parsePackageFields } from "../src/modules/packages/package-input.js";
 import {
   assertPackageBookable,
+  buildPublicBookablePackageFilter,
   buildPublicPackageCatalogFilter,
   isPackageBookable,
   isPackagePubliclyVisible,
@@ -211,6 +212,41 @@ test("public catalog filters depend on visibility only and accept legacy missing
   assert.equal(resolvePackageVisibility(legacyNull), "Visible");
   assert.equal(resolvePackageAvailability(legacyNull), "Available");
   assert.equal(isPackageBookable(legacyNull), true);
+});
+
+test("public bookable filter requires Visible and Available with legacy defaults", () => {
+  const filter = buildPublicBookablePackageFilter({ isFeatured: true });
+  assert.deepEqual(filter, {
+    $and: [
+      {
+        $and: [
+          { isFeatured: true },
+          { $or: [{ visibility: "Visible" }, { visibility: null }] },
+        ],
+      },
+      {
+        $or: [
+          { availabilityStatus: "Available" },
+          { availabilityStatus: null },
+        ],
+      },
+    ],
+  });
+
+  const defaultFilter = buildPublicBookablePackageFilter();
+  assert.deepEqual(defaultFilter, {
+    $and: [
+      { $or: [{ visibility: "Visible" }, { visibility: null }] },
+      {
+        $or: [
+          { availabilityStatus: "Available" },
+          { availabilityStatus: null },
+        ],
+      },
+    ],
+  });
+  assert.equal(JSON.stringify(filter).includes("Unavailable"), false);
+  assert.equal(JSON.stringify(filter).includes("Hidden"), false);
 });
 
 test("hidden and unavailable packages cannot be booked and states remain independent", () => {

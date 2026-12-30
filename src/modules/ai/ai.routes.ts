@@ -6,6 +6,12 @@ import type { ApiErrorDetail } from "../../types/api.js";
 import { sendSuccess } from "../../utils/http.js";
 import { findCategoryById } from "../packages/category.repository.js";
 import { listPackages } from "../packages/package.repository.js";
+import {
+  buildPublicBookablePackageFilter,
+  isPackageBookable,
+  resolvePackageAvailability,
+  resolvePackageVisibility,
+} from "../packages/package-policy.js";
 import type { StoredPackageDocument } from "../packages/package.types.js";
 import {
   assertAllowedBodyKeys,
@@ -44,6 +50,10 @@ export function toCatalogPackage(
   pkg: StoredPackageDocument,
   categoryName: string,
 ): AiCatalogPackage | null {
+  if (!isPackageBookable(pkg)) {
+    return null;
+  }
+
   const pricePerPerson = serializePackagePrice(pkg.pricePerPerson);
   if (pricePerPerson === null) {
     return null;
@@ -61,6 +71,8 @@ export function toCatalogPackage(
       ? { additionalInformation: pkg.additionalInformation }
       : {}),
     isFeatured: pkg.isFeatured === true,
+    availabilityStatus: resolvePackageAvailability(pkg),
+    visibility: resolvePackageVisibility(pkg),
     menuItems: pkg.menuItems.map((item) => ({
       name: item.name,
       foodCategory: item.foodCategory,
@@ -69,8 +81,20 @@ export function toCatalogPackage(
   };
 }
 
+export function toEligibleCatalogPackages(
+  packages: readonly StoredPackageDocument[],
+  categoryNames: readonly string[],
+): AiCatalogPackage[] {
+  return packages
+    .map((pkg, index) =>
+      toCatalogPackage(pkg, categoryNames[index] ?? "Uncategorized"),
+    )
+    .filter((pkg): pkg is AiCatalogPackage => pkg !== null);
+}
+
 async function loadCatalog(): Promise<AiCatalogPackage[]> {
   const packages = await listPackages({
+    filter: buildPublicBookablePackageFilter(),
     pagination: { skip: 0, limit: MAX_CATALOG_PACKAGES },
   });
 
@@ -81,11 +105,7 @@ async function loadCatalog(): Promise<AiCatalogPackage[]> {
     }),
   );
 
-  return packages
-    .map((pkg, index) =>
-      toCatalogPackage(pkg, categoryNames[index] ?? "Uncategorized"),
-    )
-    .filter((pkg): pkg is AiCatalogPackage => pkg !== null);
+  return toEligibleCatalogPackages(packages, categoryNames);
 }
 
 /**

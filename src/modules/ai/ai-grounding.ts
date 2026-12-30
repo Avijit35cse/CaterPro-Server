@@ -1,5 +1,9 @@
 import type { ApiErrorDetail } from "../../types/api.js";
 import { UpstreamServiceError } from "../../utils/api-error.js";
+import type {
+  PackageAvailabilityStatus,
+  PackageVisibility,
+} from "../packages/package.types.js";
 import { parseString } from "../shared/validation.js";
 
 export const MAX_AI_MESSAGES = 20;
@@ -25,6 +29,8 @@ export interface AiCatalogPackage {
   readonly description: string;
   readonly additionalInformation?: string;
   readonly isFeatured: boolean;
+  readonly availabilityStatus: PackageAvailabilityStatus;
+  readonly visibility: PackageVisibility;
   readonly menuItems: readonly AiCatalogMenuItem[];
 }
 
@@ -66,7 +72,7 @@ export const PLATFORM_FAQ_FACTS = Object.freeze([
   "Only backend server-side verification marks a payment attempt Paid. A redirect, return URL, callback, or client response alone does not mark a payment or booking as Paid, and duplicate successful payments for one booking are prevented.",
   "Failed payment attempts do not permanently fail a booking if the booking remains eligible for another attempt. Booking Status, Event Progress, and Booking Payment Outcome are separate concepts.",
   "Refunded is a tracking/display status for payment attempts only. Refund eligibility, initiation, approval, and processing workflow are not defined in MVP, so do not promise refunds.",
-  "Package availability and visibility values/effects are not defined in the current project rules. Do not claim a package or date is available or guarantee a booking; direct users to review /packages and submit a booking request for manager review.",
+  "Package availability is separate from package visibility: Catering Managers control availability separately (Available or Unavailable) for their own packages, while Admins control visibility (Visible or Hidden). Packages marked Hidden are excluded from public listings, search, featured results, direct public details, and new booking requests; Packages marked Unavailable remain publicly listed but cannot accept new booking requests. This assistant considers only packages currently marked Visible and Available, and cannot confirm availability for a specific date or guarantee booking acceptance.",
 ]);
 
 export const AI_SYSTEM_INSTRUCTION = [
@@ -2183,7 +2189,7 @@ const BOOKING_POLICY_ANSWER =
   "Customers submit a booking request with package, event type, date, location, guest count, and optional special requirements. The backend calculates total = package price per person x guest count as an immutable booking snapshot. The Catering Manager accepts or rejects a Pending request; acceptance sets Booking Status to Confirmed and Event Progress to Not Started, while rejection sets Booking Status to Rejected and Event Progress to Not Applicable. Booking status, event progress, and payment status are separate. This assistant cannot verify your personal booking or payment status; please check your authenticated dashboard.";
 
 const AVAILABILITY_POLICY_ANSWER =
-  "Package availability and visibility values/effects are not defined in the current project rules, so availability for a date cannot be confirmed and a booking cannot be guaranteed. Please review the listed packages on /packages and submit a booking request for manager review.";
+  "Package availability is separate from package visibility: Catering Managers control availability separately (Available or Unavailable) for their own packages, while Admins control visibility (Visible or Hidden). Packages marked Hidden are excluded from public listings, search, featured results, direct public details, and new booking requests; Packages marked Unavailable remain publicly listed but cannot accept new booking requests. This assistant considers only packages currently marked Visible and Available, and cannot confirm availability for a specific date or guarantee booking acceptance. Please review /packages and submit a booking request for manager review.";
 
 function asksForPackageRecommendation(normalized: string): boolean {
   return (

@@ -65,6 +65,26 @@ export function buildPublicPackageCatalogFilter(
 }
 
 /**
+ * Adds the canonical public-discovery and booking-eligibility restrictions:
+ * Admin-hidden packages are excluded and only Manager-Available packages remain.
+ * Legacy documents with missing or null fields keep their safe Visible/Available
+ * defaults, matching isPackageBookable().
+ */
+export function buildPublicBookablePackageFilter(
+  filter: MongoFilter<PackageDocument> = {},
+): MongoFilter<PackageDocument> {
+  const publicFilter = buildPublicPackageCatalogFilter(filter);
+  const availabilityFilter: MongoFilter<PackageDocument> = {
+    $or: [
+      { availabilityStatus: "Available" },
+      { availabilityStatus: null },
+    ],
+  };
+
+  return { $and: [publicFilter, availabilityFilter] };
+}
+
+/**
  * Validates that a package can accept a new Customer booking.
  * Hidden packages are reported as not found so their existence is not exposed.
  */
