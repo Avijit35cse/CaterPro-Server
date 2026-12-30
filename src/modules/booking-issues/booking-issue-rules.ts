@@ -7,10 +7,13 @@ import {
   parseString,
   throwIfInvalid,
 } from "../shared/validation.js";
-import type {
-  BookingIssueAdminNoteDocument,
-  BookingIssueDocument,
-  BookingIssueInsertDocument,
+import {
+  BOOKING_ISSUE_STATUSES,
+  type BookingIssueAdminNoteDocument,
+  type BookingIssueDocument,
+  type BookingIssueInsertDocument,
+  type BookingIssueStatus,
+  type BookingIssueStatusHistoryEntryDocument,
 } from "./booking-issue.types.js";
 
 export const MAX_BOOKING_ISSUE_DESCRIPTION_LENGTH = 2000;
@@ -22,6 +25,10 @@ export interface ParsedBookingIssueInput {
 
 export interface ParsedBookingIssueNoteInput {
   readonly note: string;
+}
+
+export interface ParsedBookingIssueStatusInput {
+  readonly status: BookingIssueStatus;
 }
 
 /**
@@ -62,6 +69,34 @@ export function parseBookingIssueNoteInput(rawBody: unknown): ParsedBookingIssue
   return { note: note! };
 }
 
+/** Validates the Admin-controlled Open/Resolved issue status transition. */
+export function parseBookingIssueStatusInput(
+  rawBody: unknown,
+): ParsedBookingIssueStatusInput {
+  const details: ApiErrorDetail[] = [];
+  const body = assertAllowedBodyKeys(rawBody, ["status"], details);
+  const status = body.status;
+  if (
+    typeof status !== "string" ||
+    !(BOOKING_ISSUE_STATUSES as readonly string[]).includes(status)
+  ) {
+    details.push({
+      field: "status",
+      message: `Must be one of: ${BOOKING_ISSUE_STATUSES.join(", ")}.`,
+    });
+  }
+
+  throwIfInvalid(details);
+  return { status: status as BookingIssueStatus };
+}
+
+/** Legacy issue records without a stored status are treated as Open. */
+export function resolveBookingIssueStatus(
+  issue: Pick<BookingIssueDocument, "status">,
+): BookingIssueStatus {
+  return issue.status ?? "Open";
+}
+
 /** Defense-in-depth ownership check for the booking being reported. */
 export function isBookingOwnedByCustomer(
   booking: Pick<BookingDocument, "customerId">,
@@ -70,11 +105,28 @@ export function isBookingOwnedByCustomer(
   return booking.customerId.equals(customerId);
 }
 
-/** Builds the Admin issue-list filter; no status or category model exists. */
+/** Matches Open issues plus legacy records created before the status field existed. */
+export function buildOpenBookingIssueStatusFilter(): MongoFilter<BookingIssueDocument> {
+  return { $or: [{ status: "Open" }, { status: { $exists: false } }] };
+}
+
+/** Builds the Admin issue-list filter with optional booking and status filters. */
 export function buildBookingIssueListFilter(
-  input: { readonly bookingId?: ObjectId } = {},
+  input: {
+    readonly bookingId?: ObjectId;
+    readonly status?: BookingIssueStatus;
+  } = {},
 ): MongoFilter<BookingIssueDocument> {
-  return input.bookingId ? { bookingId: input.bookingId } : {};
+  const conditions: MongoFilter<BookingIssueDocument>[] = [];
+  if (input.bookingId) conditions.push({ bookingId: input.bookingId });
+  if (input.status === "Open") {
+    conditions.push(buildOpenBookingIssueStatusFilter());
+  } else if (input.status === "Resolved") {
+    conditions.push({ status: "Resolved" });
+  }
+
+  if (conditions.length === 0) return {};
+  return conditions.length === 1 ? conditions[0]! : { $and: conditions };
 }
 
 /**
@@ -91,6 +143,8 @@ export function buildBookingIssueInsert(input: {
     bookingId: input.bookingId,
     customerId: input.customerId,
     description: input.description,
+    status: "Open",
+    statusHistory: [],
     adminNotes: [],
     createdAt: input.now,
     updatedAt: input.now,
@@ -109,5 +163,34 @@ export function buildAdminIssueNoteUpdate(
   return {
     $push: { adminNotes: note },
     $set: { updatedAt },
+  };
+}
+
+/**
+ * Builds an Admin issue-status update. It appends statusHistory and touches
+ * only issue state; booking, payment, and account collections are never part
+ * of this update.
+ */
+export function buildAdminIssueStatusUpdate(
+  status: BookingIssueStatus,
+  entry: BookingIssueStatusHistoryEntryDocument,
+  updatedAt: Date,
+): MongoUpdate<BookingIssueDocument> {
+  const unsetFields: Record<string, ""> = {};
+  if (status === "Open") {
+    unsetFields.resolvedAt = "";
+    unsetFields.resolvedBy = "";
+  }
+
+  return {
+    $set: {
+      status,
+      updatedAt,
+      ...(status === "Resolved"
+        ? { resolvedAt: updatedAt, resolvedBy: entry.changedBy }
+        : {}),
+    },
+    $push: { statusHistory: entry },
+    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
   };
 }

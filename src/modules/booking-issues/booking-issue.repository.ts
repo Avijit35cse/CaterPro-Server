@@ -3,11 +3,17 @@ import { COLLECTIONS } from "../../config/collections.js";
 import { getApplicationCollection } from "../../data/collection.js";
 import type { MongoFilter, MongoSort } from "../../data/mongo-types.js";
 import type { MongoPaginationOptions } from "../../data/pagination.js";
-import { buildAdminIssueNoteUpdate } from "./booking-issue-rules.js";
+import {
+  buildAdminIssueNoteUpdate,
+  buildAdminIssueStatusUpdate,
+  buildOpenBookingIssueStatusFilter,
+} from "./booking-issue-rules.js";
 import type {
   BookingIssueAdminNoteDocument,
   BookingIssueDocument,
   BookingIssueInsertDocument,
+  BookingIssueStatus,
+  BookingIssueStatusHistoryEntryDocument,
   StoredBookingIssueDocument,
 } from "./booking-issue.types.js";
 
@@ -69,6 +75,15 @@ export async function countBookingIssues(
   return collection.countDocuments(filter, withSession(deps));
 }
 
+export async function findBookingIssueById(
+  issueId: ObjectId,
+  deps?: BookingIssueRepoDeps,
+): Promise<StoredBookingIssueDocument | null> {
+  const collection = await getBookingIssuesCollection();
+
+  return collection.findOne({ _id: issueId }, withSession(deps));
+}
+
 /**
  * Appends an internal Admin handling note. Only the issue document is
  * updated; the linked booking, payment attempts, and user records are never
@@ -85,6 +100,36 @@ export async function appendAdminNoteToBookingIssueById(
 
   return collection.findOneAndUpdate(
     { _id: issueId },
+    update,
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Updates only the issue document's Admin-controlled status fields. The
+ * conditional filter ensures the previous status matches the recorded
+ * transition, and no booking or payment field is touched.
+ */
+export async function updateAdminIssueStatusById(
+  issueId: ObjectId,
+  previousStatus: BookingIssueStatus,
+  status: BookingIssueStatus,
+  entry: BookingIssueStatusHistoryEntryDocument,
+  updatedAt: Date,
+  deps?: BookingIssueRepoDeps,
+): Promise<StoredBookingIssueDocument | null> {
+  const collection = await getBookingIssuesCollection();
+  const update = buildAdminIssueStatusUpdate(status, entry, updatedAt);
+  const previousFilter: MongoFilter<BookingIssueDocument> =
+    previousStatus === "Open"
+      ? buildOpenBookingIssueStatusFilter()
+      : { status: "Resolved" };
+
+  return collection.findOneAndUpdate(
+    { $and: [{ _id: issueId }, previousFilter] },
     update,
     {
       ...withSession(deps),

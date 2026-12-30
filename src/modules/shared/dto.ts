@@ -66,6 +66,7 @@ import type {
   BookingIssueBookingSummaryDto,
   BookingIssueAdminNoteDto,
   BookingIssueCreatedDto,
+  BookingIssueStatusHistoryEntryDto,
 } from "../booking-issues/booking-issue.types.js";
 
 export function moneyToString(value: Decimal128): PendingSerializedMoney {
@@ -279,6 +280,14 @@ export function toBookingIssueDto(
     recordedBy: hex(entry.recordedBy),
     recordedAt: isoDate(entry.recordedAt),
   }));
+  const status = issue.status ?? "Open";
+  const statusHistory: readonly BookingIssueStatusHistoryEntryDto[] =
+    (issue.statusHistory ?? []).map((entry) => ({
+      from: entry.from,
+      to: entry.to,
+      changedBy: hex(entry.changedBy),
+      changedAt: isoDate(entry.changedAt),
+    }));
 
   const bookingSummary: BookingIssueBookingSummaryDto | undefined = booking
     ? {
@@ -300,6 +309,10 @@ export function toBookingIssueDto(
     bookingId: hex(issue.bookingId),
     customerId: hex(issue.customerId),
     description: issue.description,
+    status,
+    ...(issue.resolvedAt !== undefined ? { resolvedAt: isoDate(issue.resolvedAt) } : {}),
+    ...(issue.resolvedBy !== undefined ? { resolvedBy: hex(issue.resolvedBy) } : {}),
+    statusHistory,
     adminNotes,
     ...(bookingSummary ? { booking: bookingSummary } : {}),
     createdAt: isoDate(issue.createdAt),

@@ -10,6 +10,7 @@ import {
   assertAllowedQueryKeys,
   buildPaginationMeta,
   getTrustedUserId,
+  parseEnumValue,
   parseObjectIdParam,
   parseOptionalObjectId,
   parsePaginationQuery,
@@ -19,7 +20,9 @@ import {
   appendAdminNoteToBookingIssueById,
   countBookingIssues,
   createBookingIssue,
+  findBookingIssueById,
   listBookingIssues,
+  updateAdminIssueStatusById,
 } from "./booking-issue.repository.js";
 import {
   buildBookingIssueInsert,
@@ -27,7 +30,10 @@ import {
   isBookingOwnedByCustomer,
   parseBookingIssueInput,
   parseBookingIssueNoteInput,
+  parseBookingIssueStatusInput,
+  resolveBookingIssueStatus,
 } from "./booking-issue-rules.js";
+import { BOOKING_ISSUE_STATUSES } from "./booking-issue.types.js";
 
 export const bookingIssuesRouter = Router();
 export const adminBookingIssuesRouter = Router();
@@ -87,13 +93,20 @@ adminBookingIssuesRouter.get(
   async (req, res, next) => {
     try {
       const details: ApiErrorDetail[] = [];
-      assertAllowedQueryKeys(req.query, ["bookingId", "page", "limit"], details);
+      assertAllowedQueryKeys(req.query, ["bookingId", "status", "page", "limit"], details);
       const pagination = parsePaginationQuery(req.query, details);
       const bookingId = parseOptionalObjectId(req.query.bookingId, "bookingId", details);
+      const status = parseEnumValue(
+        req.query.status,
+        "status",
+        BOOKING_ISSUE_STATUSES,
+        details,
+      );
       throwIfInvalid(details);
 
       const filter = buildBookingIssueListFilter({
         ...(bookingId ? { bookingId } : {}),
+        ...(status ? { status } : {}),
       });
       const [issues, total] = await Promise.all([
         listBookingIssues({ filter, pagination: pagination!.options }),
@@ -171,6 +184,78 @@ adminBookingIssuesRouter.post(
         },
         { status: 201 },
       );
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/**
+ * PATCH /api/v1/admin/booking-issues/:issueId/status
+ *
+ * Admin-only Open/Resolved tracking. Only the issue document is updated;
+ * booking, payment, refund, and account records are never changed.
+ */
+adminBookingIssuesRouter.patch(
+  "/booking-issues/:issueId/status",
+  requireAuth,
+  requireRole("Admin"),
+  async (req, res, next) => {
+    try {
+      const input = parseBookingIssueStatusInput(req.body);
+      const issueId = parseObjectIdParam(req.params.issueId, "issueId");
+      const adminId = getTrustedUserId(req);
+      const existing = await findBookingIssueById(issueId);
+
+      if (!existing) {
+        throw new ApiError(404, "NOT_FOUND", "Booking issue not found.");
+      }
+
+      const previousStatus = resolveBookingIssueStatus(existing);
+      if (previousStatus === input.status) {
+        sendSuccess(res, {
+          issueId: existing._id.toHexString(),
+          status: previousStatus,
+          resolvedAt: existing.resolvedAt?.toISOString(),
+          resolvedBy: existing.resolvedBy?.toHexString(),
+          updatedAt: existing.updatedAt.toISOString(),
+        });
+        return;
+      }
+
+      const now = new Date();
+      const updated = await updateAdminIssueStatusById(
+        issueId,
+        previousStatus,
+        input.status,
+        {
+          from: previousStatus,
+          to: input.status,
+          changedBy: adminId,
+          changedAt: now,
+        },
+        now,
+      );
+
+      if (!updated) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "Booking issue status changed; please refresh and retry.",
+        );
+      }
+
+      sendSuccess(res, {
+        issueId: updated._id.toHexString(),
+        status: resolveBookingIssueStatus(updated),
+        ...(updated.resolvedAt !== undefined
+          ? { resolvedAt: updated.resolvedAt.toISOString() }
+          : {}),
+        ...(updated.resolvedBy !== undefined
+          ? { resolvedBy: updated.resolvedBy.toHexString() }
+          : {}),
+        updatedAt: updated.updatedAt.toISOString(),
+      });
     } catch (error) {
       next(error);
     }

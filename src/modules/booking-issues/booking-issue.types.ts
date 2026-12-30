@@ -16,6 +16,9 @@ import type {
   EventProgress,
 } from "../bookings/booking.types.js";
 
+export const BOOKING_ISSUE_STATUSES = ["Open", "Resolved"] as const;
+export type BookingIssueStatus = (typeof BOOKING_ISSUE_STATUSES)[number];
+
 /**
  * Internal Admin handling note on a reported booking issue.
  * Notes are append-only evidence of Admin review; they do not change booking,
@@ -27,18 +30,31 @@ export interface BookingIssueAdminNoteDocument {
   readonly recordedAt: Date;
 }
 
+/** Append-only audit entry for Admin-controlled issue status changes. */
+export interface BookingIssueStatusHistoryEntryDocument {
+  readonly from: BookingIssueStatus;
+  readonly to: BookingIssueStatus;
+  readonly changedBy: ObjectId;
+  readonly changedAt: Date;
+}
+
 /**
  * Persistence schema for reported booking issues.
  *
  * A Customer may report an issue only against their own booking. Multiple
- * reports for the same booking are stored separately because no duplicate or
- * resolution policy is confirmed. Reports never store or mutate booking
- * status, event progress, or payment fields.
+ * reports for the same booking are stored separately because no duplicate
+ * resolution policy is confirmed. Admins may track an issue as Open or
+ * Resolved; issue state never changes booking, event, payment, or account
+ * state.
  */
 export interface BookingIssueDocument extends AuditTimestampsDocument {
   readonly bookingId: ObjectId;
   readonly customerId: ObjectId;
   readonly description: string;
+  readonly status?: BookingIssueStatus;
+  readonly resolvedAt?: Date;
+  readonly resolvedBy?: ObjectId;
+  readonly statusHistory?: readonly BookingIssueStatusHistoryEntryDocument[];
   readonly adminNotes?: readonly BookingIssueAdminNoteDocument[];
 }
 
@@ -70,12 +86,24 @@ export interface BookingIssueBookingSummaryDto {
   readonly bookingPaymentOutcome: BookingPaymentOutcome;
 }
 
+/** JSON-safe Admin issue status audit entry. */
+export interface BookingIssueStatusHistoryEntryDto {
+  readonly from: BookingIssueStatus;
+  readonly to: BookingIssueStatus;
+  readonly changedBy: EntityIdString;
+  readonly changedAt: IsoUtcDateString;
+}
+
 /** JSON-safe Admin booking-issue DTO. */
 export interface BookingIssueDto extends AuditTimestampsDto {
   readonly id: EntityIdString;
   readonly bookingId: EntityIdString;
   readonly customerId: EntityIdString;
   readonly description: string;
+  readonly status: BookingIssueStatus;
+  readonly resolvedAt?: IsoUtcDateString;
+  readonly resolvedBy?: EntityIdString;
+  readonly statusHistory: readonly BookingIssueStatusHistoryEntryDto[];
   readonly adminNotes: readonly BookingIssueAdminNoteDto[];
   readonly booking?: BookingIssueBookingSummaryDto;
 }

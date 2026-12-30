@@ -5,6 +5,7 @@ import { Decimal128, ObjectId } from "mongodb";
 import { requireRole } from "../src/middlewares/authorize.middleware.js";
 import {
   buildAdminIssueNoteUpdate,
+  buildAdminIssueStatusUpdate,
   buildBookingIssueInsert,
   buildBookingIssueListFilter,
   isBookingOwnedByCustomer,
@@ -12,6 +13,8 @@ import {
   MAX_BOOKING_ISSUE_NOTE_LENGTH,
   parseBookingIssueInput,
   parseBookingIssueNoteInput,
+  parseBookingIssueStatusInput,
+  resolveBookingIssueStatus,
 } from "../src/modules/booking-issues/booking-issue-rules.js";
 import type {
   BookingIssueDocument,
@@ -76,6 +79,8 @@ function issueDocument(
     bookingId: BOOKING_ID,
     customerId: CUSTOMER_A,
     description: "The event address in this booking is incorrect.",
+    status: "Open",
+    statusHistory: [],
     adminNotes: [],
     createdAt: NOW,
     updatedAt: NOW,
@@ -179,6 +184,31 @@ test("issue reporting rejects privileged status, ownership, payment, and account
   }
 });
 
+test("Admin issue status input accepts only Open or Resolved and rejects extra fields", () => {
+  assert.deepEqual(parseBookingIssueStatusInput({ status: "Open" }), { status: "Open" });
+  assert.deepEqual(parseBookingIssueStatusInput({ status: "Resolved" }), { status: "Resolved" });
+
+  for (const status of [undefined, "", "Pending", "Closed", 1]) {
+    expectValidationError(() => parseBookingIssueStatusInput({ status }), "status");
+  }
+  for (const field of [
+    "bookingId",
+    "bookingStatus",
+    "eventProgress",
+    "bookingPaymentOutcome",
+    "paymentStatus",
+    "customerId",
+    "role",
+    "amount",
+    "adminNotes",
+  ]) {
+    expectValidationError(
+      () => parseBookingIssueStatusInput({ status: "Resolved", [field]: "tampered" }),
+      field,
+    );
+  }
+});
+
 test("only Customers can submit booking issue reports", () => {
   const customer = runRoleCheck("Customer", "Customer");
   assert.equal(customer.nextCalls, 1);
@@ -221,13 +251,29 @@ test("a booking is reportable only by the Customer who owns it", () => {
   assert.equal(isBookingOwnedByCustomer(booking, CUSTOMER_B), false);
 });
 
-test("Admin issue list filter uses only the optional booking identifier", () => {
+test("Admin issue list filter supports booking and Open/Resolved status filters", () => {
   assert.deepEqual(buildBookingIssueListFilter(), {});
   assert.deepEqual(buildBookingIssueListFilter({ bookingId: BOOKING_ID }), {
     bookingId: BOOKING_ID,
   });
-  assert.equal(JSON.stringify(buildBookingIssueListFilter({ bookingId: BOOKING_ID })).includes("Status"), false);
-  assert.equal(JSON.stringify(buildBookingIssueListFilter({ bookingId: BOOKING_ID })).includes("Payment"), false);
+  assert.deepEqual(buildBookingIssueListFilter({ status: "Open" }), {
+    $or: [{ status: "Open" }, { status: { $exists: false } }],
+  });
+  assert.deepEqual(buildBookingIssueListFilter({ status: "Resolved" }), {
+    status: "Resolved",
+  });
+  assert.deepEqual(
+    buildBookingIssueListFilter({ bookingId: BOOKING_ID, status: "Open" }),
+    {
+      $and: [
+        { bookingId: BOOKING_ID },
+        { $or: [{ status: "Open" }, { status: { $exists: false } }] },
+      ],
+    },
+  );
+  const serialized = JSON.stringify(buildBookingIssueListFilter({ bookingId: BOOKING_ID }));
+  assert.equal(serialized.includes("bookingPaymentOutcome"), false);
+  assert.equal(serialized.includes("verifiedPayment"), false);
 });
 
 test("repeated reports are separate issue records and never carry booking or payment mutations", () => {
@@ -253,14 +299,17 @@ test("repeated reports are separate issue records and never carry booking or pay
     "createdAt",
     "customerId",
     "description",
+    "status",
+    "statusHistory",
     "updatedAt",
   ]);
+  assert.equal(first.status, "Open");
+  assert.deepEqual(first.statusHistory, []);
   for (const forbidden of [
     "bookingStatus",
     "eventProgress",
     "bookingPaymentOutcome",
     "verifiedPayment",
-    "status",
     "role",
     "amount",
   ]) {
@@ -296,6 +345,60 @@ test("Admin note update appends only to the issue and cannot mutate booking or p
   }
 });
 
+test("Admin issue status update appends history and never mutates booking or payment fields", () => {
+  const entry = {
+    from: "Open",
+    to: "Resolved",
+    changedBy: ADMIN_ID,
+    changedAt: NOW,
+  } as const;
+  const resolved = buildAdminIssueStatusUpdate("Resolved", entry, NOW);
+  assert.deepEqual(resolved, {
+    $set: {
+      status: "Resolved",
+      updatedAt: NOW,
+      resolvedAt: NOW,
+      resolvedBy: ADMIN_ID,
+    },
+    $push: { statusHistory: entry },
+  });
+
+  const reopened = buildAdminIssueStatusUpdate(
+    "Open",
+    { ...entry, from: "Resolved", to: "Open" },
+    NOW,
+  );
+  assert.deepEqual(reopened, {
+    $set: { status: "Open", updatedAt: NOW },
+    $push: {
+      statusHistory: { ...entry, from: "Resolved", to: "Open" },
+    },
+    $unset: { resolvedAt: "", resolvedBy: "" },
+  });
+
+  for (const update of [resolved, reopened]) {
+    const serialized = JSON.stringify(update);
+    for (const forbidden of [
+      "bookingStatus",
+      "eventProgress",
+      "bookingPaymentOutcome",
+      "verifiedPayment",
+      "attemptStatus",
+      "refund",
+      "amount",
+    ]) {
+      assert.equal(serialized.includes(forbidden), false);
+    }
+  }
+});
+
+test("legacy issue records without a status resolve as Open", () => {
+  const legacy = issueDocument();
+  delete (legacy as { status?: string }).status;
+  assert.equal(resolveBookingIssueStatus(legacy), "Open");
+  assert.equal(resolveBookingIssueStatus({ status: "Resolved" }), "Resolved");
+});
+
 test("Admin issue DTO serializes report notes and booking context without BSON values", () => {
   const issue = issueDocument({
     adminNotes: [
@@ -311,6 +414,8 @@ test("Admin issue DTO serializes report notes and booking context without BSON v
   assert.equal(dto.id, ISSUE_ID.toHexString());
   assert.equal(dto.bookingId, BOOKING_ID.toHexString());
   assert.equal(dto.customerId, CUSTOMER_A.toHexString());
+  assert.equal(dto.status, "Open");
+  assert.deepEqual(dto.statusHistory, []);
   assert.deepEqual(dto.adminNotes, [
     {
       note: "Reviewed the booking evidence.",
