@@ -15,7 +15,10 @@ import type {
   StripeWebhookEventInsertDocument,
   StoredStripeWebhookEventDocument,
 } from "../src/modules/payments/stripe-webhook-event.types.js";
-import type { MarkPendingPaymentAttemptPaidUpdate } from "../src/modules/payments/payment-attempt.repository.js";
+import type {
+  MarkPendingPaymentAttemptFailedUpdate,
+  MarkPendingPaymentAttemptPaidUpdate,
+} from "../src/modules/payments/payment-attempt.repository.js";
 import type { MarkBookingPaidByVerifiedAttemptUpdate } from "../src/modules/bookings/booking.repository.js";
 import type { SystemNotificationInput } from "../src/modules/notifications/notification.service.js";
 import {
@@ -25,7 +28,7 @@ import {
   managerPaymentAttemptsRouter,
   adminPaymentAttemptsRouter,
 } from "../src/modules/payments/payment.routes.js";
-import { ApiError } from "../src/utils/api-error.js";
+import { ApiError, UpstreamServiceError } from "../src/utils/api-error.js";
 
 const ATTEMPT_ID = new ObjectId("aaaaaaaaaaaaaaaaaaaaaaaa");
 const BOOKING_ID = new ObjectId("bbbbbbbbbbbbbbbbbbbbbbbb");
@@ -110,14 +113,37 @@ function createDeps(
     },
     findAttemptById: async (attemptId) =>
       state.attempts.get(attemptId.toHexString()) ?? null,
+    findPendingStripeAttemptsByBookingId: async (
+      bookingId,
+      excludeAttemptId,
+    ) =>
+      [...state.attempts.values()].filter(
+        (attempt) =>
+          attempt.bookingId.equals(bookingId) &&
+          attempt.provider === "Stripe" &&
+          attempt.attemptStatus === "Pending" &&
+          (!excludeAttemptId || !attempt._id.equals(excludeAttemptId)),
+      ),
     findBookingById: async (bookingId) =>
       state.bookings.get(bookingId.toHexString()) ?? null,
+    retrieveCheckoutSession: async () => {
+      throw new Error("Unexpected Stripe retrieve in webhook test default deps");
+    },
+    expireCheckoutSession: async () => {
+      throw new Error("Unexpected Stripe expire in webhook test default deps");
+    },
     markAttemptPaid: async (
       attemptId,
       update: MarkPendingPaymentAttemptPaidUpdate,
     ) => {
       const existing = state.attempts.get(attemptId.toHexString());
-      if (!existing || existing.attemptStatus !== "Pending") return null;
+      if (
+        !existing ||
+        (existing.attemptStatus !== "Pending" &&
+          existing.attemptStatus !== "Failed")
+      ) {
+        return null;
+      }
       const updated = {
         ...existing,
         attemptStatus: "Paid",
@@ -133,6 +159,35 @@ function createDeps(
         ...(update.paymentMethod ? { paymentMethod: update.paymentMethod } : {}),
         ...(update.verificationEvent
           ? { verificationEvents: [update.verificationEvent] }
+          : {}),
+      } as StoredPaymentAttemptDocument;
+      state.attempts.set(attemptId.toHexString(), updated);
+      return updated;
+    },
+    markAttemptFailed: async (
+      attemptId,
+      update: MarkPendingPaymentAttemptFailedUpdate,
+    ) => {
+      const existing = state.attempts.get(attemptId.toHexString());
+      if (
+        !existing ||
+        existing.provider !== "Stripe" ||
+        existing.attemptStatus !== "Pending"
+      ) {
+        return null;
+      }
+      const updated = {
+        ...existing,
+        attemptStatus: "Failed",
+        failedAt: update.failedAt,
+        updatedAt: update.updatedAt,
+        ...(update.verificationEvent
+          ? {
+              verificationEvents: [
+                ...(existing.verificationEvents ?? []),
+                update.verificationEvent,
+              ],
+            }
           : {}),
       } as StoredPaymentAttemptDocument;
       state.attempts.set(attemptId.toHexString(), updated);
@@ -318,7 +373,7 @@ test("unknown event types do not mutate payment records", async () => {
   const processor = createStripeWebhookProcessor(createDeps(state));
 
   const result = await processor(
-    stripeEvent({ id: "evt_unsupported", type: "checkout.session.expired" }),
+    stripeEvent({ id: "evt_unsupported", type: "payment_intent.created" }),
   );
 
   assert.deepEqual(result, {
@@ -332,6 +387,180 @@ test("unknown event types do not mutate payment records", async () => {
   );
   assert.equal(state.notifications.length, 0);
   assert.equal(state.events.get("evt_unsupported")?.outcome, "ignored_unsupported_event");
+});
+
+test("expired Checkout Session marks a Pending attempt Failed without changing booking or notifying", async () => {
+  const state = createFakeState();
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  const result = await processor(
+    stripeEvent({
+      id: "evt_expired",
+      type: "checkout.session.expired",
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+
+  assert.deepEqual(result, { received: true, outcome: "marked_failed" });
+  const attempt = state.attempts.get(ATTEMPT_ID.toHexString());
+  assert.equal(attempt?.attemptStatus, "Failed");
+  assert.ok(attempt?.failedAt);
+  assert.equal(
+    state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+    "Awaiting Payment",
+  );
+  assert.equal(state.notifications.length, 0);
+  assert.equal(state.events.get("evt_expired")?.outcome, "marked_failed");
+
+  const duplicate = await processor(
+    stripeEvent({
+      id: "evt_expired",
+      type: "checkout.session.expired",
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+  assert.deepEqual(duplicate, { received: true, outcome: "duplicate_event" });
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Failed");
+});
+
+test("delayed valid paid completed webhook reconciles a legitimately expired attempt", async () => {
+  const state = createFakeState();
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  const expired = await processor(
+    stripeEvent({
+      id: "evt_expired_before_paid",
+      type: "checkout.session.expired",
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+  assert.deepEqual(expired, { received: true, outcome: "marked_failed" });
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Failed");
+  assert.equal(
+    state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+    "Awaiting Payment",
+  );
+
+  const settled = await processor(
+    stripeEvent({
+      id: "evt_delayed_paid",
+      type: "checkout.session.completed",
+      object: stripeSessionObject({ payment_status: "paid" }),
+    }),
+  );
+  assert.deepEqual(settled, { received: true, outcome: "settled" });
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Paid");
+  assert.equal(
+    state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+    "Paid",
+  );
+  assert.equal(state.notifications.length, 1);
+  assert.equal(state.events.get("evt_delayed_paid")?.outcome, "settled");
+
+  const replay = await processor(
+    stripeEvent({
+      id: "evt_delayed_paid",
+      type: "checkout.session.completed",
+      object: stripeSessionObject({ payment_status: "paid" }),
+    }),
+  );
+  assert.deepEqual(replay, { received: true, outcome: "duplicate_event" });
+  assert.equal(state.notifications.length, 1);
+});
+
+test("a Failed attempt is not settled by a mismatched paid webhook", async () => {
+  const state = createFakeState();
+  const attempt = state.attempts.get(ATTEMPT_ID.toHexString())!;
+  state.attempts.set(ATTEMPT_ID.toHexString(), {
+    ...attempt,
+    attemptStatus: "Failed",
+    failedAt: NOW,
+  } as StoredPaymentAttemptDocument);
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  await assert.rejects(() =>
+    processor(
+      stripeEvent({
+        id: "evt_failed_wrong_amount",
+        object: stripeSessionObject({ amount_total: 1_250_051 }),
+      }),
+    ),
+  );
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Failed");
+  assert.equal(
+    state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+    "Awaiting Payment",
+  );
+  assert.equal(state.events.size, 0);
+  assert.equal(state.notifications.length, 0);
+});
+
+test("async payment failure marks a Pending attempt Failed without changing booking", async () => {
+  const state = createFakeState();
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  const result = await processor(
+    stripeEvent({
+      id: "evt_async_failed",
+      type: "checkout.session.async_payment_failed",
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+
+  assert.deepEqual(result, { received: true, outcome: "marked_failed" });
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Failed");
+  assert.equal(
+    state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+    "Awaiting Payment",
+  );
+  assert.equal(state.notifications.length, 0);
+});
+
+test("expired event for an already Paid attempt is ignored without mutation", async () => {
+  const state = createFakeState();
+  const paidAttempt = {
+    ...state.attempts.get(ATTEMPT_ID.toHexString())!,
+    attemptStatus: "Paid",
+    verifiedAt: NOW,
+  } as StoredPaymentAttemptDocument;
+  state.attempts.set(ATTEMPT_ID.toHexString(), paidAttempt);
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  const result = await processor(
+    stripeEvent({
+      id: "evt_expired_paid",
+      type: "checkout.session.expired",
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+
+  assert.deepEqual(result, { received: true, outcome: "ignored_not_pending" });
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Paid");
+  assert.equal(state.events.get("evt_expired_paid")?.outcome, "ignored_not_pending");
+});
+
+test("expired event with mismatched correlation is rejected without mutation", async () => {
+  const state = createFakeState();
+  const processor = createStripeWebhookProcessor(createDeps(state));
+
+  await assert.rejects(
+    () =>
+      processor(
+        stripeEvent({
+          id: "evt_expired_mismatch",
+          type: "checkout.session.expired",
+          object: stripeSessionObject({
+            payment_status: "unpaid",
+            client_reference_id: "CPTX-wrong",
+          }),
+        }),
+      ),
+    (error: unknown) =>
+      error instanceof UpstreamServiceError &&
+      error.diagnostic.code === "PROVIDER_REJECTED",
+  );
+  assert.equal(state.attempts.get(ATTEMPT_ID.toHexString())?.attemptStatus, "Pending");
+  assert.equal(state.events.has("evt_expired_mismatch"), false);
 });
 
 test("duplicate event delivery is idempotent and does not duplicate payment or notification", async () => {

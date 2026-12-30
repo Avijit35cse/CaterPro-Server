@@ -37,6 +37,8 @@ export const UPSTREAM_SERVICE_STAGES = [
   "stripe.request_validation",
   "stripe.checkout_session_create",
   "stripe.checkout_session_response",
+  "stripe.checkout_session_retrieve",
+  "stripe.checkout_session_expire",
   "stripe.webhook_signature",
   "stripe.webhook_processing",
   "payment.return_url_build",

@@ -37,6 +37,8 @@ export interface StripeReturnUrlPolicy {
 }
 
 export type StripeCheckoutSessionCreator = Pick<Stripe["checkout"]["sessions"], "create">;
+export type StripeCheckoutSessionRetriever = Pick<Stripe["checkout"]["sessions"], "retrieve">;
+export type StripeCheckoutSessionExpirer = Pick<Stripe["checkout"]["sessions"], "expire">;
 
 const STRICT_HTTPS_RETURN_URL_POLICY: StripeReturnUrlPolicy = {
   testMode: false,
@@ -364,6 +366,74 @@ export async function createStripeCheckoutSession(
       {
         code: classified.code,
         stage: "stripe.checkout_session_create",
+        ...(error instanceof Error ? { errorName: error.name } : {}),
+        ...(classified.timedOut ? { timedOut: true } : {}),
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      },
+    );
+  }
+}
+
+export async function retrieveStripeCheckoutSession(
+  sessionId: string,
+  sessions?: StripeCheckoutSessionRetriever,
+): Promise<Stripe.Checkout.Session> {
+  const trimmedSessionId = sessionId.trim();
+  if (trimmedSessionId.length === 0) {
+    throw new UpstreamServiceError("Invalid Stripe Checkout Session ID.", {
+      code: "INVALID_INPUT",
+      stage: "stripe.checkout_session_retrieve",
+    });
+  }
+
+  const resolvedSessions = sessions ?? getStripeClient().checkout.sessions;
+  const startedAt = Date.now();
+
+  try {
+    return await resolvedSessions.retrieve(trimmedSessionId);
+  } catch (error) {
+    if (error instanceof UpstreamServiceError) throw error;
+
+    const classified = classifyStripeCreateError(error);
+    throw new UpstreamServiceError(
+      "Stripe Checkout Session could not be retrieved. The payment attempt remains pending and no replacement session was created.",
+      {
+        code: classified.code,
+        stage: "stripe.checkout_session_retrieve",
+        ...(error instanceof Error ? { errorName: error.name } : {}),
+        ...(classified.timedOut ? { timedOut: true } : {}),
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+      },
+    );
+  }
+}
+
+export async function expireStripeCheckoutSession(
+  sessionId: string,
+  sessions?: StripeCheckoutSessionExpirer,
+): Promise<Stripe.Checkout.Session> {
+  const trimmedSessionId = sessionId.trim();
+  if (trimmedSessionId.length === 0) {
+    throw new UpstreamServiceError("Invalid Stripe Checkout Session ID.", {
+      code: "INVALID_INPUT",
+      stage: "stripe.checkout_session_expire",
+    });
+  }
+
+  const resolvedSessions = sessions ?? getStripeClient().checkout.sessions;
+  const startedAt = Date.now();
+
+  try {
+    return await resolvedSessions.expire(trimmedSessionId);
+  } catch (error) {
+    if (error instanceof UpstreamServiceError) throw error;
+
+    const classified = classifyStripeCreateError(error);
+    throw new UpstreamServiceError(
+      "Stripe Checkout Session could not be expired. The competing payment attempt remains pending and no replacement session was created.",
+      {
+        code: classified.code,
+        stage: "stripe.checkout_session_expire",
         ...(error instanceof Error ? { errorName: error.name } : {}),
         ...(classified.timedOut ? { timedOut: true } : {}),
         elapsedMs: Math.max(0, Date.now() - startedAt),

@@ -12,10 +12,14 @@ import { createStripeWebhookRouter } from "../src/modules/payments/stripe-webhoo
 import {
   buildStripeCheckoutSessionParams,
   createStripeCheckoutSession,
+  expireStripeCheckoutSession,
   parseBdtToMinorUnits,
+  retrieveStripeCheckoutSession,
   validateStripeReturnUrl,
   verifyStripeWebhookSignature,
   type StripeCheckoutSessionCreator,
+  type StripeCheckoutSessionRetriever,
+  type StripeCheckoutSessionExpirer,
   type StripeReturnUrlPolicy,
 } from "../src/lib/stripe.js";
 import { isReusablePendingStripeAttempt } from "../src/modules/payments/payment-rules.js";
@@ -282,6 +286,83 @@ test("only one Pending Stripe attempt per booking is enforced by a unique partia
       BOOKING_ID,
     ),
     false,
+  );
+});
+
+test("retrieveStripeCheckoutSession reads provider state and fails safely", async () => {
+  let capturedSessionId: string | undefined;
+  const retriever: StripeCheckoutSessionRetriever = {
+    retrieve: async (sessionId) => {
+      capturedSessionId = sessionId;
+      return {
+        id: sessionId,
+        status: "open",
+        payment_status: "unpaid",
+      } as Stripe.Checkout.Session;
+    },
+  };
+
+  const session = await retrieveStripeCheckoutSession(
+    "  cs_test_123  ",
+    retriever,
+  );
+  assert.equal(capturedSessionId, "cs_test_123");
+  assert.equal(session.status, "open");
+
+  await assert.rejects(
+    () =>
+      retrieveStripeCheckoutSession("cs_test_missing", {
+        retrieve: async () => {
+          throw new Error("sensitive provider failure details");
+        },
+      }),
+    (error: unknown) =>
+      error instanceof UpstreamServiceError &&
+      /could not be retrieved/i.test(error.message) &&
+      !error.message.includes("sensitive provider failure details"),
+  );
+
+  await assert.rejects(
+    () =>
+      retrieveStripeCheckoutSession("   ", {
+        retrieve: async () => {
+          throw new Error("should not be called");
+        },
+      }),
+    (error: unknown) =>
+      error instanceof UpstreamServiceError &&
+      error.diagnostic.code === "INVALID_INPUT",
+  );
+});
+
+test("expireStripeCheckoutSession calls Stripe expire and fails safely", async () => {
+  let capturedSessionId: string | undefined;
+  const expirer: StripeCheckoutSessionExpirer = {
+    expire: async (sessionId) => {
+      capturedSessionId = sessionId;
+      return {
+        id: sessionId,
+        status: "expired",
+        payment_status: "unpaid",
+      } as Stripe.Checkout.Session;
+    },
+  };
+
+  const session = await expireStripeCheckoutSession("  cs_test_123  ", expirer);
+  assert.equal(capturedSessionId, "cs_test_123");
+  assert.equal(session.status, "expired");
+
+  await assert.rejects(
+    () =>
+      expireStripeCheckoutSession("cs_test_missing", {
+        expire: async () => {
+          throw new Error("sensitive provider failure details");
+        },
+      }),
+    (error: unknown) =>
+      error instanceof UpstreamServiceError &&
+      /could not be expired/i.test(error.message) &&
+      !error.message.includes("sensitive provider failure details"),
   );
 });
 

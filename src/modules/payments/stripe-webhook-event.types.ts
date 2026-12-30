@@ -7,7 +7,9 @@ import type {
 export const STRIPE_WEBHOOK_EVENT_OUTCOMES = [
   "settled",
   "already_paid",
+  "marked_failed",
   "ignored_unpaid",
+  "ignored_not_pending",
   "ignored_unsupported_event",
 ] as const;
 export type StripeWebhookEventOutcome =

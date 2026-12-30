@@ -1,11 +1,8 @@
-import { randomBytes } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { ObjectId } from "mongodb";
 import type { MongoFilter } from "../../data/mongo-types.js";
-import { isDuplicateKeyError } from "../../data/mongo-errors.js";
 import { getEnvironment } from "../../config/env.js";
 import {
-  createStripeCheckoutSession,
   getStripeReturnUrlPolicy,
   parseBdtToMinorUnits,
   validateStripeReturnUrl,
@@ -14,10 +11,7 @@ import { requireAuth } from "../../middlewares/auth.middleware.js";
 import { requireRole } from "../../middlewares/authorize.middleware.js";
 import { paymentRateLimit } from "../../middlewares/rate-limit.middleware.js";
 import type { ApiErrorDetail } from "../../types/api.js";
-import {
-  ApiError,
-  UpstreamServiceError,
-} from "../../utils/api-error.js";
+import { ApiError } from "../../utils/api-error.js";
 import { sendSuccess } from "../../utils/http.js";
 import {
   findBookingById,
@@ -39,24 +33,19 @@ import {
 } from "../shared/validation.js";
 import {
   countPaymentAttempts,
-  createPaymentAttempt,
   findPaymentAttemptById,
   findPaymentAttemptByIdForCustomer,
   findPaymentAttemptByIdForManager,
-  findPaymentAttemptByIdempotencyKey,
-  findPendingStripePaymentAttemptByBookingId,
   listPaymentAttempts,
-  setProviderCheckoutSessionById,
 } from "./payment-attempt.repository.js";
 import {
-  ACTIVE_PAYMENT_PROVIDER,
   PAYMENT_ATTEMPT_STATUSES,
   type PaymentAttemptDocument,
   type StoredPaymentAttemptDocument,
 } from "./payment-attempt.types.js";
+import { initiateStripeCheckout } from "./payment-initiation.service.js";
 import {
   isBookingEligibleForPayment,
-  isReusablePendingStripeAttempt,
   paymentProfileIssueMessage,
   resolvePaymentProfileContact,
 } from "./payment-rules.js";
@@ -277,160 +266,21 @@ bookingPaymentAttemptsRouter.post(
       );
 
       const idempotencyKey = getIdempotencyKey(req);
-      let attempt: StoredPaymentAttemptDocument | null = null;
-      let reusedExisting = false;
-
-      if (idempotencyKey) {
-        attempt = await findPaymentAttemptByIdempotencyKey(
-          customerId,
-          bookingId,
-          idempotencyKey,
-        );
-        if (attempt) reusedExisting = true;
-      }
-
-      if (!attempt) {
-        const pendingAttempt =
-          await findPendingStripePaymentAttemptByBookingId(bookingId);
-        if (
-          pendingAttempt &&
-          isReusablePendingStripeAttempt(pendingAttempt, bookingId)
-        ) {
-          attempt = pendingAttempt;
-          reusedExisting = true;
-        }
-      }
-
-      if (!attempt) {
-        const now = new Date();
-        const internalTransactionId = `CPTX-${randomBytes(12).toString("hex")}`;
-
-        try {
-          attempt = await createPaymentAttempt({
-            internalTransactionId,
-            bookingId: booking._id,
-            customerId,
-            managerId: booking.managerId,
-            amount: booking.pricingSnapshot.totalAmount,
-            currency: booking.pricingSnapshot.currency,
-            provider: ACTIVE_PAYMENT_PROVIDER,
-            attemptStatus: "Pending",
-            initiatedAt: now,
-            createdAt: now,
-            updatedAt: now,
-            ...(idempotencyKey ? { initiationIdempotencyKey: idempotencyKey } : {}),
-          });
-        } catch (error) {
-          if (isDuplicateKeyError(error)) {
-            let existing: StoredPaymentAttemptDocument | null = null;
-            if (idempotencyKey) {
-              existing = await findPaymentAttemptByIdempotencyKey(
-                customerId,
-                bookingId,
-                idempotencyKey,
-              );
-            }
-            if (!existing) {
-              existing =
-                await findPendingStripePaymentAttemptByBookingId(bookingId);
-            }
-            if (!existing) throw error;
-            attempt = existing;
-            reusedExisting = true;
-          } else {
-            throw error;
-          }
-        }
-      }
-
-      if (!attempt) {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "The payment attempt could not be created.",
-        );
-      }
-
-      if (attempt.provider !== ACTIVE_PAYMENT_PROVIDER) {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "This payment attempt is not eligible for Stripe checkout.",
-        );
-      }
-
-      if (attempt.attemptStatus !== "Pending") {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "This payment attempt is no longer pending.",
-        );
-      }
-
-      if (attempt.providerSessionId && attempt.checkoutUrl) {
-        sendSuccess(
-          res,
-          toInitiationResponse(attempt, {
-            checkoutUrl: attempt.checkoutUrl,
-            providerSessionId: attempt.providerSessionId,
-          }),
-          { status: 200 },
-        );
-        return;
-      }
-
-      const attemptAmountMinorUnits = parseBdtToMinorUnits(
-        attempt.amount.toString(),
-      );
-      if (attemptAmountMinorUnits === null) {
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "The payment attempt amount is outside the supported Stripe BDT range.",
-        );
-      }
-
-      const stripeSession = await createStripeCheckoutSession(
-        {
-          attemptId: attempt._id.toHexString(),
-          internalTransactionId: attempt.internalTransactionId,
-          bookingId: booking._id.toHexString(),
-          bookingReference: booking.bookingReference,
-          customerId: customerId.toHexString(),
-          managerId: booking.managerId.toHexString(),
-          amountMinorUnits: attemptAmountMinorUnits,
-          customerEmail: paymentProfile.email,
-          successUrl,
-          cancelUrl,
-        },
-        undefined,
-        returnUrlPolicy,
-      );
-      const descriptor: InitiationDescriptor = {
-        checkoutUrl: stripeSession.checkoutUrl,
-        providerSessionId: stripeSession.sessionId,
-      };
-
-      const updated = await setProviderCheckoutSessionById(
-        attempt._id,
-        descriptor.providerSessionId,
-        descriptor.checkoutUrl,
-        new Date(),
-      );
-
-      if (!updated) {
-        throw new UpstreamServiceError(
-          "The payment attempt is no longer pending.",
-          {
-            code: "PERSISTENCE_FAILED",
-            stage: "payment.session_persist",
-          },
-        );
-      }
-
-      sendSuccess(res, toInitiationResponse(updated, descriptor), {
-        status: reusedExisting ? 200 : 201,
+      const initiation = await initiateStripeCheckout({
+        booking,
+        customerId,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        customerEmail: paymentProfile.email,
+        amountMinorUnits,
+        successUrl,
+        cancelUrl,
       });
+
+      sendSuccess(
+        res,
+        toInitiationResponse(initiation.attempt, initiation.descriptor),
+        { status: initiation.reusedExisting ? 200 : 201 },
+      );
     } catch (error) {
       next(error);
     }

@@ -67,6 +67,17 @@ export interface BookingVerifiedPaymentDocument {
   readonly verifiedAt: Date;
 }
 
+/**
+ * Internal booking-level lease held while a Customer payment initiation is
+ * creating/finalizing a Stripe Checkout Session. This field is never exposed
+ * through booking DTOs.
+ */
+export interface BookingPaymentInitiationClaimDocument {
+  readonly token: string;
+  readonly claimedAt: Date;
+  readonly expiresAt: Date;
+}
+
 /** Immutable menu item copy stored inside `bookings.packageSnapshot.menuItems[]`. */
 export interface BookingPackageSnapshotMenuItemDocument {
   readonly menuItemId: ObjectId;
@@ -137,6 +148,10 @@ export interface BookingDocument extends AuditTimestampsDocument {
   readonly eventProgress: EventProgress;
   readonly bookingPaymentOutcome: BookingPaymentOutcome;
   readonly verifiedPayment?: BookingVerifiedPaymentDocument;
+  /** Monotonic fence version for payment-initiation/settlement coordination. */
+  readonly paymentCoordinationVersion?: number;
+  /** Active short-lived initiation lease, invalidated by settlement or release. */
+  readonly paymentInitiationClaim?: BookingPaymentInitiationClaimDocument;
   readonly packageSnapshot: BookingPackageSnapshotDocument;
   readonly customerSnapshot?: BookingCustomerSnapshotDocument;
   readonly bookingStatusHistory?: readonly BookingStatusHistoryEntryDocument[];

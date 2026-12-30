@@ -38,6 +38,88 @@ export function getStripePaymentIntentId(
 }
 
 /**
+ * Correlates a non-settling Checkout Session failure/expiry event to the
+ * trusted CaterPro attempt before the attempt may be marked Failed.
+ */
+export function assertStripeCheckoutSessionFailureCorrelated(
+  session: StripeCheckoutSessionEvidence,
+  attempt: Pick<
+    StoredPaymentAttemptDocument,
+    | "_id"
+    | "internalTransactionId"
+    | "provider"
+    | "providerSessionId"
+    | "bookingId"
+    | "customerId"
+    | "managerId"
+  >,
+): void {
+  if (attempt.provider !== "Stripe") {
+    throw new UpstreamServiceError(
+      "Payment attempt does not belong to the active Stripe provider.",
+      {
+        code: "PROVIDER_REJECTED",
+        stage: "stripe.webhook_processing",
+      },
+    );
+  }
+
+  if (
+    typeof attempt.providerSessionId !== "string" ||
+    attempt.providerSessionId !== session.id
+  ) {
+    throw new UpstreamServiceError(
+      "Stripe Checkout Session ID does not match the payment attempt.",
+      {
+        code: "PROVIDER_REJECTED",
+        stage: "stripe.webhook_processing",
+      },
+    );
+  }
+
+  if (session.mode !== "payment") {
+    throw new UpstreamServiceError(
+      "Stripe Checkout Session is not in payment mode.",
+      {
+        code: "PROVIDER_REJECTED",
+        stage: "stripe.webhook_processing",
+      },
+    );
+  }
+
+  if (session.client_reference_id !== attempt.internalTransactionId) {
+    throw new UpstreamServiceError(
+      "Stripe client reference does not match the payment attempt.",
+      {
+        code: "PROVIDER_REJECTED",
+        stage: "stripe.webhook_processing",
+      },
+    );
+  }
+
+  const metadata = session.metadata ?? {};
+  const expectedMetadata: readonly [string, string][] = [
+    ["attemptId", attempt._id.toHexString()],
+    ["internalTransactionId", attempt.internalTransactionId],
+    ["bookingId", attempt.bookingId.toHexString()],
+    ["customerId", attempt.customerId.toHexString()],
+    ["managerId", attempt.managerId.toHexString()],
+  ];
+
+  for (const [key, expected] of expectedMetadata) {
+    if (metadata[key] !== expected) {
+      throw new UpstreamServiceError(
+        `Stripe metadata correlation failed for ${key}.`,
+        {
+          code: "PROVIDER_REJECTED",
+          stage: "stripe.webhook_processing",
+        },
+      );
+    }
+  }
+}
+
+/**
  * Verifies that a paid Stripe Checkout Session matches the trusted CaterPro
  * attempt and booking. Callback/return URL query parameters are never used.
  */

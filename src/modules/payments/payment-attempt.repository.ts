@@ -36,6 +36,12 @@ export interface MarkPendingPaymentAttemptPaidUpdate {
   readonly verificationEvent?: PaymentVerificationEventDocument;
 }
 
+export interface MarkPendingPaymentAttemptFailedUpdate {
+  readonly failedAt: Date;
+  readonly updatedAt: Date;
+  readonly verificationEvent?: PaymentVerificationEventDocument;
+}
+
 const DEFAULT_PAYMENT_ATTEMPT_SORT: MongoSort = { createdAt: -1, _id: -1 };
 
 async function getPaymentAttemptsCollection() {
@@ -120,6 +126,22 @@ export async function findPendingStripePaymentAttemptByBookingId(
   );
 }
 
+export async function findPendingStripePaymentAttemptsByBookingId(
+  bookingId: ObjectId,
+  excludeAttemptId?: ObjectId,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument[]> {
+  const collection = await getPaymentAttemptsCollection();
+  const filter: MongoFilter<PaymentAttemptDocument> = {
+    bookingId,
+    provider: ACTIVE_PAYMENT_PROVIDER,
+    attemptStatus: "Pending",
+    ...(excludeAttemptId ? { _id: { $ne: excludeAttemptId } } : {}),
+  };
+
+  return collection.find(filter, withSession(deps)).toArray();
+}
+
 export async function findPaymentAttemptByIdForCustomer(
   attemptId: ObjectId,
   customerId: ObjectId,
@@ -155,6 +177,36 @@ export async function setProviderCheckoutSessionById(
 
   return collection.findOneAndUpdate(
     { _id: attemptId, attemptStatus: "Pending" },
+    { $set: { providerSessionId, checkoutUrl, updatedAt } },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Conditionally persists a new Checkout Session on the exact booking's pending
+ * Stripe attempt. Callers must invoke this inside the same transaction that
+ * consumes the booking initiation claim.
+ */
+export async function setProviderCheckoutSessionForBookingAttemptById(
+  attemptId: ObjectId,
+  bookingId: ObjectId,
+  providerSessionId: string,
+  checkoutUrl: string,
+  updatedAt: Date,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+
+  return collection.findOneAndUpdate(
+    {
+      _id: attemptId,
+      bookingId,
+      provider: ACTIVE_PAYMENT_PROVIDER,
+      attemptStatus: "Pending",
+    },
     { $set: { providerSessionId, checkoutUrl, updatedAt } },
     {
       ...withSession(deps),
@@ -217,8 +269,91 @@ export async function markPendingPaymentAttemptPaidById(
       : {}),
   };
 
+  // Verified settlement may complete a Pending attempt or reconcile a Failed
+  // attempt whose Checkout Session later proved paid (for example, a delayed
+  // webhook after a legitimate expiry event). Never touch Paid/Refunded rows.
   return collection.findOneAndUpdate(
-    { _id: attemptId, attemptStatus: "Pending" },
+    {
+      _id: attemptId,
+      provider: ACTIVE_PAYMENT_PROVIDER,
+      attemptStatus: { $in: ["Pending", "Failed"] },
+    },
+    updateDocument,
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Conditionally marks an initiation attempt Failed only while it has no
+ * persisted Checkout Session. This prevents stale cleanup from overwriting a
+ * newer request's finalized session on the same idempotent attempt.
+ */
+export async function markPendingPaymentAttemptFailedBeforeSessionById(
+  attemptId: ObjectId,
+  bookingId: ObjectId,
+  update: MarkPendingPaymentAttemptFailedUpdate,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+  const updateDocument: MongoUpdate<PaymentAttemptDocument> = {
+    $set: {
+      attemptStatus: "Failed",
+      failedAt: update.failedAt,
+      updatedAt: update.updatedAt,
+    },
+    ...(update.verificationEvent !== undefined
+      ? { $push: { verificationEvents: update.verificationEvent } }
+      : {}),
+  };
+
+  return collection.findOneAndUpdate(
+    {
+      _id: attemptId,
+      bookingId,
+      provider: ACTIVE_PAYMENT_PROVIDER,
+      attemptStatus: "Pending",
+      providerSessionId: { $exists: false },
+      checkoutUrl: { $exists: false },
+    },
+    updateDocument,
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Marks a Pending Stripe attempt Failed after an expired or failed Checkout
+ * Session event. The conditional update never touches Paid/Refunded records,
+ * and booking payment outcome remains unchanged.
+ */
+export async function markPendingPaymentAttemptFailedById(
+  attemptId: ObjectId,
+  update: MarkPendingPaymentAttemptFailedUpdate,
+  deps?: PaymentAttemptRepoDeps,
+): Promise<StoredPaymentAttemptDocument | null> {
+  const collection = await getPaymentAttemptsCollection();
+  const updateDocument: MongoUpdate<PaymentAttemptDocument> = {
+    $set: {
+      attemptStatus: "Failed",
+      failedAt: update.failedAt,
+      updatedAt: update.updatedAt,
+    },
+    ...(update.verificationEvent !== undefined
+      ? { $push: { verificationEvents: update.verificationEvent } }
+      : {}),
+  };
+
+  return collection.findOneAndUpdate(
+    {
+      _id: attemptId,
+      provider: ACTIVE_PAYMENT_PROVIDER,
+      attemptStatus: "Pending",
+    },
     updateDocument,
     {
       ...withSession(deps),

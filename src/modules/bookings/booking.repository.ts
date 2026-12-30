@@ -10,6 +10,7 @@ import type { MongoPaginationOptions } from "../../data/pagination.js";
 import type {
   BookingDocument,
   BookingInsertDocument,
+  BookingPaymentInitiationClaimDocument,
   BookingStatusHistoryEntryDocument,
   BookingVerifiedPaymentDocument,
   EventProgress,
@@ -246,6 +247,194 @@ export async function updateConfirmedBookingEventProgressByIdForManager(
   );
 }
 
+function eligiblePaymentBookingFilter(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+): MongoFilter<BookingDocument> {
+  return {
+    _id: bookingId,
+    customerId,
+    bookingStatus: "Confirmed",
+    eventProgress: "Completed",
+    bookingPaymentOutcome: "Awaiting Payment",
+    verifiedPayment: { $exists: false },
+  };
+}
+
+function activePaymentInitiationClaimFilter(
+  token: string,
+  now: Date,
+): MongoFilter<BookingDocument> {
+  return {
+    "paymentInitiationClaim.token": token,
+    "paymentInitiationClaim.expiresAt": { $gt: now },
+  };
+}
+
+/**
+ * Acquires a short-lived booking-level payment initiation lease only while the
+ * booking is still eligible and no unexpired lease is active. The monotonic
+ * version is incremented on the same booking document that settlement writes,
+ * so MongoDB serializes claim acquisition/renewal/finalization with settlement.
+ */
+export async function claimBookingPaymentInitiation(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+  claim: BookingPaymentInitiationClaimDocument,
+  deps?: BookingRepoDeps,
+): Promise<StoredBookingDocument | null> {
+  const collection = await getBookingsCollection();
+  const updateDocument: MongoUpdate<BookingDocument> = {
+    $inc: { paymentCoordinationVersion: 1 },
+    $set: { paymentInitiationClaim: claim },
+  };
+
+  return collection.findOneAndUpdate(
+    {
+      ...eligiblePaymentBookingFilter(bookingId, customerId),
+      $or: [
+        { paymentInitiationClaim: { $exists: false } },
+        { "paymentInitiationClaim.expiresAt": { $lte: claim.claimedAt } },
+      ],
+    },
+    updateDocument,
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Revalidates and extends the exact claim before initiating an external Stripe
+ * call. Renewal writes the booking document, which serializes with settlement.
+ */
+export async function renewBookingPaymentInitiationClaim(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+  expectedVersion: number,
+  token: string,
+  now: Date,
+  expiresAt: Date,
+  deps?: BookingRepoDeps,
+): Promise<StoredBookingDocument | null> {
+  const collection = await getBookingsCollection();
+
+  return collection.findOneAndUpdate(
+    {
+      ...eligiblePaymentBookingFilter(bookingId, customerId),
+      paymentCoordinationVersion: expectedVersion,
+      ...activePaymentInitiationClaimFilter(token, now),
+    },
+    {
+      $set: {
+        "paymentInitiationClaim.expiresAt": expiresAt,
+      },
+    },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Releases only this exact claim. A stale token/version cannot clear a newer
+ * claim or a settlement-paid booking.
+ */
+export async function releaseBookingPaymentInitiationClaim(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+  expectedVersion: number,
+  token: string,
+  now: Date,
+  deps?: BookingRepoDeps,
+): Promise<StoredBookingDocument | null> {
+  const collection = await getBookingsCollection();
+
+  return collection.findOneAndUpdate(
+    {
+      ...eligiblePaymentBookingFilter(bookingId, customerId),
+      paymentCoordinationVersion: expectedVersion,
+      ...activePaymentInitiationClaimFilter(token, now),
+    },
+    {
+      $inc: { paymentCoordinationVersion: 1 },
+      $unset: { paymentInitiationClaim: "" },
+    },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Atomically reactivates the caller's exact still-current claim for cleanup.
+ * If a newer claim replaced it, this fails and the stale caller must not touch
+ * Stripe sessions. If this succeeds, new claims are blocked until the cleanup
+ * signature expires or is released.
+ */
+export async function reserveBookingPaymentInitiationClaimForCleanup(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+  expectedVersion: number,
+  token: string,
+  expiresAt: Date,
+  deps?: BookingRepoDeps,
+): Promise<StoredBookingDocument | null> {
+  const collection = await getBookingsCollection();
+
+  return collection.findOneAndUpdate(
+    {
+      ...eligiblePaymentBookingFilter(bookingId, customerId),
+      paymentCoordinationVersion: expectedVersion,
+      "paymentInitiationClaim.token": token,
+    },
+    {
+      $set: {
+        "paymentInitiationClaim.expiresAt": expiresAt,
+      },
+    },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
+/**
+ * Finalizes a claimed initiation inside the caller's transaction. Successful
+ * consumption clears the claim and increments the fence version; the caller
+ * must update the attempt session in the same MongoDB transaction.
+ */
+export async function consumeBookingPaymentInitiationClaimForCheckout(
+  bookingId: ObjectId,
+  customerId: ObjectId,
+  expectedVersion: number,
+  token: string,
+  now: Date,
+  deps?: BookingRepoDeps,
+): Promise<StoredBookingDocument | null> {
+  const collection = await getBookingsCollection();
+
+  return collection.findOneAndUpdate(
+    {
+      ...eligiblePaymentBookingFilter(bookingId, customerId),
+      paymentCoordinationVersion: expectedVersion,
+      ...activePaymentInitiationClaimFilter(token, now),
+    },
+    {
+      $inc: { paymentCoordinationVersion: 1 },
+      $unset: { paymentInitiationClaim: "" },
+    },
+    {
+      ...withSession(deps),
+      returnDocument: "after",
+    },
+  );
+}
+
 export async function markBookingPaidByVerifiedAttempt(
   bookingId: ObjectId,
   update: MarkBookingPaidByVerifiedAttemptUpdate,
@@ -258,6 +447,8 @@ export async function markBookingPaidByVerifiedAttempt(
       bookingPaymentOutcome: update.bookingPaymentOutcome,
       updatedAt: update.updatedAt,
     },
+    $inc: { paymentCoordinationVersion: 1 },
+    $unset: { paymentInitiationClaim: "" },
   };
 
   return collection.findOneAndUpdate(
