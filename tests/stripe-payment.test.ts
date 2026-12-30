@@ -34,7 +34,7 @@ import {
   type StoredPaymentAttemptDocument,
 } from "../src/modules/payments/payment-attempt.types.js";
 import type { StoredBookingDocument } from "../src/modules/bookings/booking.types.js";
-import { toPaymentAttemptDto } from "../src/modules/shared/dto.js";
+import { toAdminPaymentAttemptDto, toPaymentAttemptDto } from "../src/modules/shared/dto.js";
 import { ApiError, UpstreamServiceError } from "../src/utils/api-error.js";
 
 const ATTEMPT_ID = new ObjectId("aaaaaaaaaaaaaaaaaaaaaaaa");
@@ -636,4 +636,23 @@ test("historical SSLCommerz attempts remain readable while Stripe is the only ac
   assert.equal(dto.attemptStatus, "Paid");
   assert.equal(dto.verification?.verifiedByBackend, true);
   assert.equal("providerValidationId" in dto, false);
+});
+
+test("Admin payment attempt DTO adds customer identity without changing non-Admin DTO", () => {
+  const attempt = stripeAttempt() as unknown as StoredPaymentAttemptDocument;
+  const adminDto = toAdminPaymentAttemptDto(attempt, {
+    _id: CUSTOMER_ID,
+    name: "Test Customer",
+    email: "customer@example.com",
+  });
+  const nonAdminDto = toPaymentAttemptDto(attempt);
+
+  assert.deepEqual(adminDto.customer, {
+    id: CUSTOMER_ID.toHexString(),
+    name: "Test Customer",
+    email: "customer@example.com",
+  });
+  assert.equal("customer" in nonAdminDto, false);
+  assert.equal(adminDto.attemptStatus, nonAdminDto.attemptStatus);
+  assert.equal("providerValidationId" in adminDto, false);
 });

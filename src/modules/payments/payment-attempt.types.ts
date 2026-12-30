@@ -137,3 +137,18 @@ export interface PaymentAttemptDto extends AuditTimestampsDto {
   readonly failedAt?: IsoUtcDateString;
   readonly verification?: PaymentVerificationDto;
 }
+
+/**
+ * Minimal customer identity attached only to Admin-authorized payment-attempt
+ * responses so Admins can read transaction records without raw IDs alone.
+ */
+export interface AdminPaymentAttemptCustomerDto {
+  readonly id: EntityIdString;
+  readonly name: string;
+  readonly email: string;
+}
+
+/** Admin transaction DTO; never used for Customer or Manager responses. */
+export interface AdminPaymentAttemptDto extends PaymentAttemptDto {
+  readonly customer?: AdminPaymentAttemptCustomerDto;
+}

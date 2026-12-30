@@ -19,7 +19,8 @@ import {
   findBookingByIdForManager,
 } from "../bookings/booking.repository.js";
 import { findUserById } from "../users/user.repository.js";
-import { toPaymentAttemptDto } from "../shared/dto.js";
+import type { StoredUserDocument } from "../users/user.types.js";
+import { toAdminPaymentAttemptDto, toPaymentAttemptDto } from "../shared/dto.js";
 import {
   assertAllowedBodyKeys,
   assertAllowedQueryKeys,
@@ -104,6 +105,7 @@ async function respondWithAttemptList(
   res: Response,
   baseFilter: MongoFilter<PaymentAttemptDocument>,
   allowedKeys: readonly string[],
+  options: { readonly includeCustomer?: boolean } = {},
 ): Promise<void> {
   const details: ApiErrorDetail[] = [];
 
@@ -179,7 +181,30 @@ async function respondWithAttemptList(
     countPaymentAttempts(filter),
   ]);
 
-  sendSuccess(res, attempts.map(toPaymentAttemptDto), {
+  const customerById = new Map<string, StoredUserDocument>();
+  if (options.includeCustomer && attempts.length > 0) {
+    const uniqueCustomers = new Map<string, ObjectId>();
+    for (const attempt of attempts) {
+      uniqueCustomers.set(attempt.customerId.toHexString(), attempt.customerId);
+    }
+    await Promise.all(
+      [...uniqueCustomers.entries()].map(async ([id, customerObjectId]) => {
+        const customer = await findUserById(customerObjectId);
+        if (customer) customerById.set(id, customer);
+      }),
+    );
+  }
+
+  const data = options.includeCustomer
+    ? attempts.map((attempt) =>
+        toAdminPaymentAttemptDto(
+          attempt,
+          customerById.get(attempt.customerId.toHexString()),
+        ),
+      )
+    : attempts.map(toPaymentAttemptDto);
+
+  sendSuccess(res, data, {
     meta: {
       pagination: buildPaginationMeta(
         pagination!.page,
@@ -347,6 +372,12 @@ paymentAttemptsRouter.get(
         throw new ApiError(404, "NOT_FOUND", "Payment attempt not found.");
       }
 
+      if (role === "Admin") {
+        const customer = await findUserById(attempt.customerId);
+        sendSuccess(res, toAdminPaymentAttemptDto(attempt, customer));
+        return;
+      }
+
       sendSuccess(res, toPaymentAttemptDto(attempt));
     } catch (error) {
       next(error);
@@ -438,6 +469,7 @@ adminPaymentAttemptsRouter.get(
           "page",
           "limit",
         ],
+        { includeCustomer: true },
       );
     } catch (error) {
       next(error);

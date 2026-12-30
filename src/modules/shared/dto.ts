@@ -37,6 +37,7 @@ import type {
   EventProgressHistoryEntryDto,
 } from "../bookings/booking.types.js";
 import type {
+  AdminPaymentAttemptDto,
   StoredPaymentAttemptDocument,
   PaymentAttemptDto,
   PaymentVerificationDto,
@@ -361,6 +362,29 @@ export function toPaymentAttemptDto(attempt: StoredPaymentAttemptDocument): Paym
     ...(verification ? { verification } : {}),
     createdAt: isoDate(attempt.createdAt),
     updatedAt: isoDate(attempt.updatedAt),
+  };
+}
+
+/**
+ * Admin-only transaction DTO. Customer identity is limited to name and email
+ * already visible to Admins in user management; provider payloads and secrets
+ * are never added.
+ */
+export function toAdminPaymentAttemptDto(
+  attempt: StoredPaymentAttemptDocument,
+  customer?: Pick<StoredUserDocument, "_id" | "name" | "email"> | null,
+): AdminPaymentAttemptDto {
+  return {
+    ...toPaymentAttemptDto(attempt),
+    ...(customer
+      ? {
+          customer: {
+            id: hex(customer._id),
+            name: customer.name,
+            email: customer.email,
+          },
+        }
+      : {}),
   };
 }
 
