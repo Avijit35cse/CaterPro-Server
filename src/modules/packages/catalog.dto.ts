@@ -9,6 +9,16 @@ import type { PublicCategoryDto, StoredCategoryDocument } from "./category.types
 import type { StoredUserDocument } from "../users/user.types.js";
 import type { EntityIdString, PendingSerializedMoney } from "../../types/domain.js";
 
+const LEGACY_CATERMANGER_NAME = "CaterManger";
+const CORRECT_CATERMANAGER_NAME = "CaterPro CaterManager";
+
+/** Corrects only the known legacy business/display name value; all other values pass through. */
+export function normalizeCaterManagerBusinessName(value: string): string {
+  return value.trim() === LEGACY_CATERMANGER_NAME
+    ? CORRECT_CATERMANAGER_NAME
+    : value;
+}
+
 /**
  * Public package card DTO (`GET /api/v1/packages` and `/featured`).
  * Excludes manager/audit internals, embedded menu items, and raw BSON values.
@@ -111,6 +121,12 @@ export function toPublicPackageDetailDto(
   manager: StoredUserDocument | null,
 ): PublicPackageDetailDto {
   const business = manager?.businessProfile;
+  const managerName = manager
+    ? normalizeCaterManagerBusinessName(manager.name)
+    : undefined;
+  const businessName = business?.businessName !== undefined
+    ? normalizeCaterManagerBusinessName(business.businessName)
+    : undefined;
 
   return {
     id: pkg._id.toHexString(),
@@ -130,9 +146,9 @@ export function toPublicPackageDetailDto(
     availabilityStatus: resolvePackageAvailability(pkg),
     managerBusinessInfo: manager
       ? {
-          managerName: manager.name,
-          ...(business?.businessName !== undefined
-            ? { businessName: business.businessName }
+          managerName: managerName!,
+          ...(businessName !== undefined
+            ? { businessName }
             : {}),
           ...(business?.description !== undefined
             ? { description: business.description }

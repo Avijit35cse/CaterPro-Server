@@ -46,6 +46,13 @@ export interface ServerEnvironment {
   readonly stripeWebhookSecret?: string;
   readonly geminiApiKey?: string;
   readonly imgbbApiKey?: string;
+  /** Optional Gmail SMTP notification credentials; server-side only. */
+  readonly smtpHost?: string;
+  readonly smtpPort?: number;
+  readonly smtpUser?: string;
+  readonly smtpPass?: string;
+  readonly emailFrom?: string;
+  readonly emailReplyTo?: string;
 }
 
 let cachedEnvironment: ServerEnvironment | null = null;
@@ -96,6 +103,30 @@ function parsePort(): number {
   const trimmedPort = rawPort.trim();
   const invalidPortMessage =
     "PORT environment variable must be an integer between 1 and 65535.";
+
+  if (!/^\d+$/.test(trimmedPort)) {
+    throw new EnvironmentConfigurationError(invalidPortMessage);
+  }
+
+  const port = Number(trimmedPort);
+
+  if (!Number.isSafeInteger(port) || port < MIN_PORT || port > MAX_PORT) {
+    throw new EnvironmentConfigurationError(invalidPortMessage);
+  }
+
+  return port;
+}
+
+function parseOptionalPort(name: string): number | undefined {
+  const rawPort = process.env[name];
+
+  if (rawPort === undefined || rawPort.trim().length === 0) {
+    return undefined;
+  }
+
+  const trimmedPort = rawPort.trim();
+  const invalidPortMessage =
+    `${name} environment variable must be an integer between 1 and 65535.`;
 
   if (!/^\d+$/.test(trimmedPort)) {
     throw new EnvironmentConfigurationError(invalidPortMessage);
@@ -179,6 +210,12 @@ export function getEnvironment(): ServerEnvironment {
   );
   const geminiApiKey = readOptionalValue("GEMINI_API_KEY");
   const imgbbApiKey = readOptionalValue("IMGBB_API_KEY");
+  const smtpHost = readOptionalValue("SMTP_HOST");
+  const smtpPort = parseOptionalPort("SMTP_PORT");
+  const smtpUser = readOptionalValue("SMTP_USER");
+  const smtpPass = readOptionalValue("SMTP_PASS");
+  const emailFrom = readOptionalValue("EMAIL_FROM");
+  const emailReplyTo = readOptionalValue("EMAIL_REPLY_TO");
 
   cachedEnvironment = {
     port: parsePort(),
@@ -193,6 +230,12 @@ export function getEnvironment(): ServerEnvironment {
     ...(stripeWebhookSecret ? { stripeWebhookSecret } : {}),
     ...(geminiApiKey ? { geminiApiKey } : {}),
     ...(imgbbApiKey ? { imgbbApiKey } : {}),
+    ...(smtpHost ? { smtpHost } : {}),
+    ...(smtpPort !== undefined ? { smtpPort } : {}),
+    ...(smtpUser ? { smtpUser } : {}),
+    ...(smtpPass ? { smtpPass } : {}),
+    ...(emailFrom ? { emailFrom } : {}),
+    ...(emailReplyTo ? { emailReplyTo } : {}),
   };
 
   return cachedEnvironment;

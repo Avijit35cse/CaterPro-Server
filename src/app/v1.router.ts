@@ -18,6 +18,8 @@ import {
 import { adminCategoriesRouter, adminPackagesRouter } from "../modules/packages/admin-catalog.routes.js";
 import { categoryRouter, packageRouter } from "../modules/packages/catalog.routes.js";
 import { managerPackagesRouter } from "../modules/packages/manager-package.routes.js";
+import { contactRouter } from "../modules/contact/contact.routes.js";
+import { wishlistRouter } from "../modules/wishlist/wishlist.routes.js";
 import {
   adminPaymentAttemptsRouter,
   bookingPaymentAttemptsRouter,
@@ -45,6 +47,7 @@ export const v1Router = Router();
 v1Router.use("/categories", categoryRouter);
 v1Router.use("/packages", packageRouter);
 v1Router.use("/testimonials", testimonialRouter);
+v1Router.use("/contact-messages", contactRouter);
 
 // Identity context and domain module routers.
 v1Router.use("/me", meRouter);
@@ -56,6 +59,7 @@ v1Router.use(
   bookingsRouter,
 );
 v1Router.use("/payment-attempts", paymentAttemptsRouter);
+v1Router.use("/customers/me/wishlist", wishlistRouter);
 v1Router.use("/notifications", notificationsRouter);
 v1Router.use("/manager-access-requests", managerAccessRequestsRouter);
 v1Router.use("/ai", aiRouter);

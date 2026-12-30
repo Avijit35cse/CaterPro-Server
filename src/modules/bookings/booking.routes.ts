@@ -25,6 +25,7 @@ import { findCategoryById } from "../packages/category.repository.js";
 import { findPackageById } from "../packages/package.repository.js";
 import { assertPackageBookable } from "../packages/package-policy.js";
 import { findUserById } from "../users/user.repository.js";
+import { notifyBookingSubmittedByEmail } from "../notifications/email.service.js";
 import { recordSystemNotification } from "../notifications/notification.service.js";
 import {
   cancelPendingBookingByIdForCustomer,
@@ -43,10 +44,12 @@ import {
   getNextEventProgress,
   isBookingCancellable,
   isBookingDecidable,
+  isBookingQuotationEligible,
   parseBookingCreationInput,
   resolveBookingDecision,
   validateEventDateRange,
 } from "./booking-rules.js";
+import { createBookingQuotationPdf } from "./booking-quotation-pdf.js";
 import {
   BOOKING_STATUSES,
   BOOKING_PAYMENT_OUTCOMES,
@@ -259,6 +262,16 @@ bookingsRouter.post(
         context: { bookingId: booking._id },
       });
 
+      try {
+        await notifyBookingSubmittedByEmail({ booking, customer });
+      } catch (emailError) {
+        console.error("[bookings] Booking submitted email failed after booking creation.", {
+          bookingId: booking._id.toHexString(),
+          errorName:
+            emailError instanceof Error ? emailError.name : "UnknownError",
+        });
+      }
+
       sendSuccess(
         res,
         {
@@ -419,6 +432,48 @@ adminBookingsRouter.get(
           pagination: buildPaginationMeta(pagination!.page, pagination!.limit, total),
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+/** GET /api/v1/bookings/:bookingId/quotation.pdf (Confirmed booking document, role-scoped). */
+bookingsRouter.get(
+  "/:bookingId/quotation.pdf",
+  requireAuth,
+  async (req, res, next) => {
+    try {
+      const bookingId = parseObjectIdParam(req.params.bookingId, "bookingId");
+      const userId = getTrustedUserId(req);
+      const role = req.auth!.trustedRole;
+      const booking =
+        role === "Admin"
+          ? await findBookingById(bookingId)
+          : role === "Customer"
+            ? await findBookingByIdForCustomer(bookingId, userId)
+            : await findBookingByIdForManager(bookingId, userId);
+
+      if (!booking) {
+        throw new ApiError(404, "NOT_FOUND", "Booking not found.");
+      }
+      if (!isBookingQuotationEligible(booking.bookingStatus)) {
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "Only confirmed bookings have an approved quotation document.",
+        );
+      }
+
+      const safeReference = booking.bookingReference.replace(/[^A-Za-z0-9._-]/g, "-");
+      const pdf = createBookingQuotationPdf(booking);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="CaterPro-Quotation-${safeReference}.pdf"`,
+      );
+      res.setHeader("Cache-Control", "private, no-store");
+      res.status(200).send(pdf);
     } catch (error) {
       next(error);
     }

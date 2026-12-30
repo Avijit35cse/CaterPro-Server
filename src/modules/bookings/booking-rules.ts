@@ -168,6 +168,11 @@ export function isBookingDecidable(status: BookingStatus): boolean {
   return status === "Pending";
 }
 
+/** Approved quotation PDFs are available only for existing Confirmed bookings. */
+export function isBookingQuotationEligible(status: BookingStatus): boolean {
+  return status === "Confirmed";
+}
+
 export type BookingDecision = "Accept" | "Reject";
 
 export type ResolvedBookingDecision =

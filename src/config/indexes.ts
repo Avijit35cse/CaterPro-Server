@@ -131,6 +131,24 @@ export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
     options: {},
   },
   {
+    collection: COLLECTIONS.contactMessages,
+    name: "contactMessages_createdAt__id",
+    key: { createdAt: -1, _id: -1 },
+    options: {},
+  },
+  {
+    collection: COLLECTIONS.wishlistItems,
+    name: "wishlistItems_customerId_packageId_unique",
+    key: { customerId: 1, packageId: 1 },
+    options: { unique: true },
+  },
+  {
+    collection: COLLECTIONS.wishlistItems,
+    name: "wishlistItems_customerId_createdAt",
+    key: { customerId: 1, createdAt: -1 },
+    options: {},
+  },
+  {
     collection: COLLECTIONS.paymentAttempts,
     name: "paymentAttempts_internalTransactionId_unique",
     key: { internalTransactionId: 1 },
@@ -237,5 +255,11 @@ export const APPROVED_INDEXES: readonly ApprovedIndexDefinition[] = [
     name: "notifications_context_bookingId",
     key: { "context.bookingId": 1 },
     options: {},
+  },
+  {
+    collection: COLLECTIONS.emailDeliveries,
+    name: "emailDeliveries_dedupeKey_unique",
+    key: { dedupeKey: 1 },
+    options: { unique: true },
   },
 ];

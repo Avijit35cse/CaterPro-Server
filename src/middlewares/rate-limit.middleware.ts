@@ -94,3 +94,9 @@ export const webhookRateLimit = rateLimit({
   maxRequests: 120,
   keyPrefix: "webhook",
 });
+
+export const contactRateLimit = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 8,
+  keyPrefix: "contact",
+});

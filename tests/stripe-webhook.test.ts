@@ -724,3 +724,98 @@ test("payment routers expose no Manager/Admin manual Paid or active SSLCommerz v
     { path: "/:bookingId/payment-attempts", methods: ["post"] },
   ].sort((a, b) => a.methods.join(",").localeCompare(b.methods.join(","))));
 });
+
+test("verified payment triggers payment email only after committed settlement and only once", async () => {
+  const state = createFakeState();
+  const observed: Array<{
+    bookingOutcome: string | undefined;
+    verifiedPaymentPresent: boolean;
+    attemptStatus: string | undefined;
+    verifiedByBackend: boolean | undefined;
+  }> = [];
+  const processor = createStripeWebhookProcessor(
+    createDeps(state, {
+      sendPaymentSuccessfulEmail: async ({ booking, attempt }) => {
+        observed.push({
+          bookingOutcome: booking.bookingPaymentOutcome,
+          verifiedPaymentPresent: booking.verifiedPayment !== undefined,
+          attemptStatus: attempt.attemptStatus,
+          verifiedByBackend: attempt.verification?.verifiedByBackend,
+        });
+      },
+    }),
+  );
+
+  const first = await processor(stripeEvent());
+  assert.deepEqual(first, { received: true, outcome: "settled" });
+  assert.deepEqual(observed, [
+    {
+      bookingOutcome: "Paid",
+      verifiedPaymentPresent: true,
+      attemptStatus: "Paid",
+      verifiedByBackend: true,
+    },
+  ]);
+
+  const retry = await processor(stripeEvent());
+  assert.deepEqual(retry, { received: true, outcome: "duplicate_event" });
+  assert.equal(observed.length, 1);
+});
+
+test("unverified payment events never trigger payment email", async () => {
+  const state = createFakeState();
+  let emailCalls = 0;
+  const processor = createStripeWebhookProcessor(
+    createDeps(state, {
+      sendPaymentSuccessfulEmail: async () => {
+        emailCalls += 1;
+      },
+    }),
+  );
+
+  const result = await processor(
+    stripeEvent({
+      object: stripeSessionObject({ payment_status: "unpaid" }),
+    }),
+  );
+
+  assert.deepEqual(result, { received: true, outcome: "ignored_unpaid" });
+  assert.equal(emailCalls, 0);
+});
+
+test("payment email failure after committed settlement is sanitized and does not fail the webhook", async () => {
+  const state = createFakeState();
+  const logs: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    logs.push(args.map((value) => String(value)).join(" "));
+  };
+
+  try {
+    const processor = createStripeWebhookProcessor(
+      createDeps(state, {
+        sendPaymentSuccessfulEmail: async () => {
+          throw new Error("smtp-credential-should-not-log");
+        },
+      }),
+    );
+
+    const first = await processor(stripeEvent());
+    assert.deepEqual(first, { received: true, outcome: "settled" });
+    assert.equal(
+      state.bookings.get(BOOKING_ID.toHexString())?.bookingPaymentOutcome,
+      "Paid",
+    );
+    assert.equal(state.events.get("evt_test_123")?.outcome, "settled");
+    assert.equal(
+      logs.some((line) => line.includes("Payment email failed after committed settlement")),
+      true,
+    );
+    assert.equal(logs.join("\n").includes("smtp-credential-should-not-log"), false);
+
+    const retry = await processor(stripeEvent());
+    assert.deepEqual(retry, { received: true, outcome: "duplicate_event" });
+  } finally {
+    console.error = originalConsoleError;
+  }
+});

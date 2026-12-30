@@ -17,6 +17,8 @@ import {
   recordSystemNotification,
   type SystemNotificationInput,
 } from "../notifications/notification.service.js";
+import { notifyPaymentSuccessfulByEmail } from "../notifications/email.service.js";
+import type { PaymentSuccessfulEmailInput } from "../notifications/email.types.js";
 import {
   findPaymentAttemptById,
   findPaymentAttemptByProviderSessionId,
@@ -97,6 +99,9 @@ export interface StripeSettlementDeps {
   readonly recordNotification: (
     input: SystemNotificationInput,
   ) => Promise<void>;
+  readonly sendPaymentSuccessfulEmail?: (
+    input: PaymentSuccessfulEmailInput,
+  ) => Promise<void>;
 }
 
 export interface StripeWebhookProcessorDeps extends StripeSettlementDeps {
@@ -148,6 +153,9 @@ const defaultStripeWebhookDeps: StripeWebhookProcessorDeps = {
     withMongoTransaction(operation, { requireTransaction: true }),
   recordNotification: async (input) => {
     await recordSystemNotification(input);
+  },
+  sendPaymentSuccessfulEmail: async (input) => {
+    await notifyPaymentSuccessfulByEmail(input);
   },
 };
 
@@ -496,6 +504,26 @@ export async function settleVerifiedStripeCheckoutSession(
             notificationError instanceof Error
               ? notificationError.name
               : "UnknownError",
+        },
+      );
+    }
+
+    // Email is best-effort too; a failed send must not undo or fail the
+    // already-committed verified payment settlement.
+    try {
+      await deps.sendPaymentSuccessfulEmail?.({
+        booking: settlement.booking,
+        attempt: settlement.attempt,
+      });
+    } catch (emailError) {
+      console.error(
+        "[stripe-webhook] Payment email failed after committed settlement.",
+        {
+          eventId,
+          attemptId: settlement.attempt._id.toHexString(),
+          bookingId: settlement.booking._id.toHexString(),
+          errorName:
+            emailError instanceof Error ? emailError.name : "UnknownError",
         },
       );
     }
